@@ -1,5 +1,7 @@
 {
   "name": "VerbrauchsMonitor",
   "render_readme": true,
-  "homeassistant": "2026.11.1"
+  "homeassistant": "2026.11.1",
+  "zip_release": true,
+  "filename": "Integration-VerbrauchsMonitor.zip"
 }
