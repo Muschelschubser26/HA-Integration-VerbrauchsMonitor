@@ -326,9 +326,6 @@
         "data": {
           "selected": "Contract:"
         },
-        "error": {
-          "select_contract": "Please select a contract."
-        },
         "submit": "Next"
       },
       "contract_delete_confirm": {

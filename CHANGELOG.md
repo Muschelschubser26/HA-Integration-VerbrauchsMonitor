@@ -1,6 +1,10 @@
+## 0.1.0 – R0256 (Dev-Korrektur, Prod-Freigabekandidat)
+
+- HACS/hassfest: optionale Recorder-Abhängigkeit, Energiekategorie, UI-Konfigurationsschema, gültige Fehlerübersetzungen und vollständiger MIT-Lizenztext. CI-Testabhängigkeiten ergänzt. Keine Änderung der Berechnungs- oder Datenbanklogik.
+
 ## 0.1.0 – R0255 (Prod-Freigabevorbereitung)
 
-- Release Notes: [Zusammenfassung seit Prod 0.0.1](RELEASE_NOTES.md) mit kurzen Stichpunkten zu neuen Funktionen, Verbesserungen und notwendigen Update-Hinweisen. Keine Qualitätssicherung oder Ausblicke in öffentlichen Release Notes. Verbindliche Pflege und Format-/Versionsprüfung im Release-Workflow. Keine Änderung der Integration oder Revision.
+- Release Notes: [Zusammenfassung seit Prod 0.0.1](RELEASE_NOTES.md) als zentrale, lesbare GitHub-Release-Beschreibung für HACS; verbindliche Pflege und Versionsprüfung im Release-Workflow. Keine Änderung der Integration oder Revision.
 
 - Fachlich unveränderter Beta-Stand R0255; Release-Kanal, Version und HACS-Asset auf Prod umgestellt. Keine neue Entwicklungsrevision.
 - Zählertausch, getrennte Abrechnung, direkte PDF-Anzeige, optionale Messrichtungen sowie Energie- und Leistungsumrechnung (Issue #2).

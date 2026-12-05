@@ -38,16 +38,16 @@ Der **VerbrauchsMonitor** ist eine Custom Integration für Home Assistant zur lo
 
 **Repository:** [Muschelschubser26/HA-Integration-VerbrauchsMonitor](https://github.com/Muschelschubser26/HA-Integration-VerbrauchsMonitor)  
 **Domain:** `verbrauchsmonitor`  
-**Revision:** `R0255`  
+**Revision:** `R0256`  
 **Version:** `0.1.0` (Prod)  
-**Release-Stand:** Revision `R0255`. Die wichtigsten Änderungen seit Prod 0.0.1 stehen in den [Release Notes](RELEASE_NOTES.md).
+**Release-Stand:** Revision `R0256`. Die wichtigsten Änderungen seit Prod 0.0.1 stehen in den [Release Notes](RELEASE_NOTES.md).
 
 Die Verarbeitung und Speicherung erfolgen lokal in Home Assistant. Die Integration initiiert keine Cloud-Kommunikation und sendet keine Telemetrie. Automatisierte Tests und statische Prüfungen ersetzen keinen vollständigen Laufzeittest in einer realen Home-Assistant-Installation mit Recorder, Frontend und produktiven Daten.
 
 
 ## Entwicklungsstand
 
-Release-Basis: **Prod 0.1.0 – Revision R0255** (fachlich unveränderter Beta-Stand). Eine vollständige, chronologische Änderungshistorie befindet sich ausschließlich im [Changelog](CHANGELOG.md). Die [Release Notes](RELEASE_NOTES.md) fassen die wichtigsten Änderungen seit der vorherigen Prod-Version in kurzen Stichpunkten zu neuen Funktionen und Verbesserungen zusammen; bei Bedarf ergänzt um Update-Hinweise.
+Release-Basis: **Prod 0.1.0 – Revision R0256** (fachlich unveränderter R0255-Stand mit Validierungskorrekturen). Eine vollständige, chronologische Änderungshistorie befindet sich ausschließlich im [Changelog](CHANGELOG.md). Die [Release Notes](RELEASE_NOTES.md) fassen die wichtigsten Änderungen seit der vorherigen Prod-Version zusammen.
 
 ## Funktionen
 
@@ -127,9 +127,9 @@ Details und Updatehinweise stehen in der [Installations- und Updateanleitung](do
 
 ### Prod-Release auf GitHub
 
-Der vorgesehene GitHub-Tag für R0255 lautet `0.1.0`. Der Release-Workflow prüft den
+Der vorgesehene GitHub-Tag für R0256 lautet `0.1.0`. Der Release-Workflow prüft den
 Stand vor der Veröffentlichung und erstellt beide ZIPs. Das vollständige
-Projektarchiv `Integration-VerbrauchsMonitor-0.1.0-Prod-R0255.zip`
+Projektarchiv `Integration-VerbrauchsMonitor-0.1.0-Prod-R0256.zip`
 enthält Quellcode, Dokumentation und Regressionstests. HACS verwendet
 `HA-Integration-VerbrauchsMonitor-Prod.zip`, das ausschließlich den
 Integrationsordner enthält.
@@ -140,7 +140,7 @@ Die vollständige [Dokumentation herunterladen](docs/Dokumentation.zip) und loka
 
 Lokal lassen sich beide Archive mit
 `python scripts/build_release.py --tag 0.1.0` erstellen.
-Ergebnisse und verbleibende Prüfungen stehen im [Prüfprotokoll für R0255](docs/Dokumentation.zip) (`RELEASE_PROD_0.1.0.md`).
+Ergebnisse und verbleibende Prüfungen stehen im [Prüfprotokoll für R0256](docs/Dokumentation.zip) (`RELEASE_PROD_0.1.0.md`).
 
 ## Wichtige Hinweise
 

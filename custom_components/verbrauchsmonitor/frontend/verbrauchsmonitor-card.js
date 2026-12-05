@@ -1,4 +1,4 @@
-/* VerbrauchsMonitor dashboard card – v0.1.0 R0255 */
+/* VerbrauchsMonitor dashboard card – v0.1.0 R0256 */
 // Build a compact signature from integration-owned sensor states. HA may
 // publish a new hass object for unrelated entities; those updates must not
 // rebuild these cards or interrupt open native controls.

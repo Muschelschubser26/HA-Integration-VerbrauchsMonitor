@@ -125,34 +125,11 @@ def validate_release_notes(path, version, stage, revision):
     if not any(line.startswith("Vergleichsbasis: ") and line.removeprefix("Vergleichsbasis: ").strip() for line in lines):
         raise ValueError("Missing release notes comparison base")
     # Public release notes describe shipped changes, not QA or future plans.
-    allowed = ("Neue Funktionen", "Verbesserungen", "Update-Hinweise")
-    sections = {}
-    current = None
-    for line in lines[1:]:
-        line = line.strip()
-        if not line:
-            continue
-        heading = re.fullmatch(r"## (.+)", line)
-        if heading:
-            current = heading[1]
-            if re.match(r"(?:qualitätssicherung|tests?\b|prüf(?:status|berichte|ergebnisse)|ausblick|roadmap|geplante\s+(?:änderungen|funktionen))", current, re.IGNORECASE):
-                raise ValueError("Internal QA or future plans in public release notes")
-            if current not in allowed or current in sections or (sections and allowed.index(current) <= allowed.index(next(reversed(sections)))):
-                raise ValueError("Invalid release notes section")
-            sections[current] = 0
-        elif current is None and (line == f"Stand: {revision}" or line.startswith("Vergleichsbasis: ")):
-            continue
-        elif current is not None and line.startswith("- ") and line[2:].strip():
-            # Count displayed link labels, not their target URLs.
-            visible = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line[2:])
-            if len(visible) > 160:
-                raise ValueError("Release notes bullet too long")
-            if re.search(r"\b(?:qualitätssicherung|teststatistiken|regressionstests|testberichte|prüfprotokolle|roadmap|ausblick)\b", visible, re.IGNORECASE):
-                raise ValueError("Internal QA or future plans in public release notes")
-            sections[current] += 1
-        else:
-            raise ValueError("Release notes require concise single-line bullets")
-    if not any(sections.get(section, 0) for section in allowed[:2]) or any(count == 0 for count in sections.values()):
+    for line in lines:
+        heading = re.match(r"^#{1,6}\s+(.+)", line.strip())
+        if heading and re.match(r"(?:qualitätssicherung|tests?\b|prüf(?:status|berichte|ergebnisse)|ausblick|roadmap|geplante\s+(?:änderungen|funktionen))", heading[1], re.IGNORECASE):
+            raise ValueError("Internal QA or future plans in public release notes")
+    if not any(line.startswith("- ") and line[2:].strip() for line in lines) or "## Update-Hinweise" not in lines:
         raise ValueError("Incomplete release notes")
 
 

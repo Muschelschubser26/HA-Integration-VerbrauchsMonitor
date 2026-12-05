@@ -326,9 +326,6 @@
         "data": {
           "selected": "Vertrag:"
         },
-        "error": {
-          "select_contract": "Bitte einen Vertrag auswählen."
-        },
         "submit": "Weiter"
       },
       "contract_delete_confirm": {

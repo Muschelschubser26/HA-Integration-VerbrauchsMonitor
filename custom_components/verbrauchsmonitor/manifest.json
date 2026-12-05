@@ -2,7 +2,11 @@
   "domain": "verbrauchsmonitor",
   "name": "VerbrauchsMonitor",
   "after_dependencies": [
-    "lovelace"
+    "lovelace",
+    "recorder"
+  ],
+  "categories": [
+    "energy.meters_monitoring"
   ],
   "codeowners": [
     "@Muschelschubser26"
