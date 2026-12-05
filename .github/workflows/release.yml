@@ -1,0 +1,55 @@
+name: Build and publish VerbrauchsMonitor release
+
+on:
+  push:
+    tags:
+      - "*-beta.*"
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    uses: ./.github/workflows/validate.yml
+  release:
+    needs: quality
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refuse to overwrite an existing release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_release_target.py
+      - name: Build project and HACS archives
+        run: python3 scripts/build_release.py --tag "$GITHUB_REF_NAME"
+      - name: Determine release title
+        id: title
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
+            printf 'name=VerbrauchsMonitor %s Beta %s\n' "${GITHUB_REF_NAME%-beta.*}" "${GITHUB_REF_NAME##*.}" >> "$GITHUB_OUTPUT"
+          else
+            printf 'name=VerbrauchsMonitor %s Prod 1\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/HA-Integration-VerbrauchsMonitor-*.zip
+          fail_on_unmatched_files: true
+          overwrite_files: false
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
+          name: ${{ steps.title.outputs.name }}
+          make_latest: ${{ !contains(github.ref_name, '-beta.') }}
+          prerelease: ${{ contains(github.ref_name, '-beta.') }}
+  downloads:
+    needs: release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/download-statistics.yml

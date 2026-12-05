@@ -85,12 +85,12 @@ def calculate_booking_adjustments(*, bookings, direction: str) -> tuple[Decimal,
     return credits, additional_payments, extra_charges, corrections
 
 def calculate_advance_total(*, monthly_advance_gross, elapsed_months=None, bookings, period_start=None, as_of=None, period_end=None, monthly_amounts=None) -> Decimal:
-    """Return expected regular advances plus recorded advances.
+    """Return scheduled advances, optionally replacing scheduled amounts with bookings.
 
-    The contractual advance is counted once on the first day of each calendar
-    month in the billing window. A recorded advance suppresses the automatic
-    amount for that month, preventing double counting. Special payments are
-    intentionally handled separately by the caller.
+    The configured monthly amount is counted once from the first day of each
+    calendar month in the billing window. An explicit advance booking replaces
+    that month's automatic amount, preventing double counting. Each monthly
+    amount is rounded to cents before summing. Due advances count automatically.
     """
     from datetime import date
 
@@ -131,10 +131,11 @@ def calculate_advance_total(*, monthly_advance_gross, elapsed_months=None, booki
         else:
             month += 1
 
+    cent = Decimal("0.01")
     covered_months: set[str] = set()
     recorded = Decimal("0")
     for booking in bookings or []:
-        if booking.get("booking_type") != "advance":
+        if booking.get("booking_type") != "advance" or booking.get("status", "assigned") != "assigned":
             continue
         raw_date = str(booking.get("date", ""))[:10]
         if len(raw_date) < 10:
@@ -145,17 +146,16 @@ def calculate_advance_total(*, monthly_advance_gross, elapsed_months=None, booki
             continue
         if booked_on < start or booked_on > end:
             continue
-        recorded += _decimal(booking.get("amount", 0) or 0)
+        recorded += _decimal(booking.get("amount", 0) or 0).quantize(cent, rounding=ROUND_HALF_UP)
         covered_months.add(raw_date[:7])
 
-    automatic_months = sum(1 for month_key in due_months if month_key not in covered_months)
     overrides = monthly_amounts or {}
     automatic_total = sum(
-        (_decimal(overrides.get(month_key, monthly)) for month_key in due_months if month_key not in covered_months),
-        Decimal("0"),
+        (_decimal(overrides.get(month_key, monthly)).quantize(cent, rounding=ROUND_HALF_UP)
+         for month_key in due_months if month_key not in covered_months),
+        Decimal("0.00"),
     )
-    total = recorded + automatic_total
-    return total
+    return (recorded + automatic_total).quantize(cent, rounding=ROUND_HALF_UP)
 
 
 def calculate_recorded_advance_total(*, bookings, period_start=None, as_of=None, period_end=None) -> Decimal:
@@ -175,7 +175,7 @@ def calculate_recorded_advance_total(*, bookings, period_start=None, as_of=None,
         end = min(end, date.fromisoformat(str(period_end)[:10]))
     total = Decimal("0")
     for booking in bookings or []:
-        if booking.get("booking_type") != "advance":
+        if booking.get("booking_type") != "advance" or booking.get("status", "assigned") != "assigned":
             continue
         raw_date = str(booking.get("date", ""))[:10]
         try:
@@ -183,7 +183,7 @@ def calculate_recorded_advance_total(*, bookings, period_start=None, as_of=None,
         except ValueError:
             continue
         if start <= booked_on <= end:
-            total += _decimal(booking.get("amount", 0) or 0)
+            total += _decimal(booking.get("amount", 0) or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return total
 
 
@@ -212,44 +212,104 @@ def signed_customer_balance(*, direction: str, amount) -> Decimal:
     return value
 
 
-def build_monthly_advance_groups(*, period_start, as_of=None, period_end=None, monthly_advance_gross=0, monthly_amounts=None, bookings=None):
-    """Group each elapsed monthly advance by effective amount within a billing period.
+def build_monthly_advance_groups(*, period_start, as_of=None, period_end=None, monthly_advance_gross=0, monthly_amounts=None, bookings=None, recorded_only=False):
+    """Group effective advances or, with recorded_only, explicit bookings.
 
-    Project rule: each elapsed month in the active billing period counts as a
-    paid monthly advance. Explicit advance bookings do not create a second
-    amount for the same month. The effective monthly amount is taken from the
-    month-specific history, falling back to the configured default.
+    Every elapsed month in the billing period is due on its first
+    calendar day unless recorded_only excludes scheduled payments. A manually recorded advance for a month replaces that
+    month's automatic amount; it is never added on top of it. Consecutive
+    months with the same effective amount are combined for display.
     """
     from datetime import date
 
     today = as_of or date.today()
     if isinstance(today, str):
         today = date.fromisoformat(today[:10])
-    if not period_start:
-        return []
-    start = date.fromisoformat(str(period_start)[:10])
+    start = date.fromisoformat(str(period_start)[:10]) if period_start else date.min
     end = today
     if period_end:
         end = min(end, date.fromisoformat(str(period_end)[:10]))
     if start > end:
         return []
 
+    # The contract counts a monthly payment only when the month's first day
+    # lies inside the billing period and is not later than the calculation date.
+    cursor = date(start.year, start.month, 1)
+    if cursor < start:
+        cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
+    due_months: list[str] = []
+    while cursor <= end:
+        due_months.append(cursor.strftime("%Y-%m"))
+        cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
+
     overrides = monthly_amounts or {}
+    booked_by_month: dict[str, Decimal] = {}
+    for booking in bookings or []:
+        if booking.get("booking_type") != "advance" or booking.get("status", "assigned") != "assigned":
+            continue
+        raw_date = str(booking.get("date", ""))[:10]
+        try:
+            booked_on = date.fromisoformat(raw_date)
+        except (TypeError, ValueError):
+            continue
+        if not start <= booked_on <= end:
+            continue
+        key = booked_on.strftime("%Y-%m")
+        booked_by_month[key] = booked_by_month.get(key, Decimal("0")) + _decimal(booking.get("amount", 0) or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    # Include explicitly stored advance months even if the contract began
+    # after that month's first day. This keeps the visible groups reconciled
+    # with calculate_advance_total(), which includes any in-period booking.
+    all_months = sorted(set(booked_by_month) if recorded_only else set(due_months) | set(booked_by_month))
+    effective = []
+    default_amount = _decimal(monthly_advance_gross)
+    for key in all_months:
+        if key in booked_by_month:
+            amount = booked_by_month[key]
+        elif key in due_months:
+            amount = _decimal(overrides.get(key, default_amount))
+        else:
+            continue
+        effective.append((key, amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)))
+
     groups = []
-    year, month = start.year, start.month
-    while date(year, month, 1) <= end:
-        key = f"{year:04d}-{month:02d}"
-        amount = _decimal(overrides.get(key, monthly_advance_gross)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if groups and groups[-1]["to_month"] == previous_key and groups[-1]["monthly_amount"] == amount:
-            groups[-1]["count"] += 1
-            groups[-1]["total"] = (groups[-1]["total"] + amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    for key, amount in effective:
+        year, month = map(int, key.split("-"))
+        previous_month = f"{year - (month == 1):04d}-{12 if month == 1 else month - 1:02d}"
+        if groups and groups[-1]["monthly_amount_decimal"] == amount and groups[-1]["to_month"] == previous_month:
             groups[-1]["to_month"] = key
+            groups[-1]["count"] += 1
+            groups[-1]["total_decimal"] += amount
         else:
-            groups.append({"from_month": key, "to_month": key, "count": 1,
-                           "monthly_amount": amount, "total": amount})
-        previous_key = key
-        if month == 12:
-            year, month = year + 1, 1
-        else:
-            month += 1
-    return [{key: (float(value) if isinstance(value, Decimal) else value) for key, value in group.items()} for group in groups]
+            groups.append({
+                "from_month": key, "to_month": key, "count": 1,
+                "monthly_amount_decimal": amount, "total_decimal": amount,
+            })
+    return [{
+        "from_month": group["from_month"],
+        "to_month": group["to_month"],
+        "count": group["count"],
+        "monthly_amount": float(group["monthly_amount_decimal"]),
+        "total": float(group["total_decimal"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+    } for group in groups]
+
+
+def calculate_customer_balance(*, direction: str, energy_amount, base_amount=0, extra_charges=0,
+                                advances=0, additional_payments=0, credits=0, corrections=0) -> Decimal:
+    """Return the signed customer balance from cent-rounded billing lines.
+
+    Positive values are customer credit/receivables; negative consumption
+    values are liabilities. Advances represent proven payments supplied by
+    the caller. Corrections are signed account adjustments applied after the
+    direction-specific sign conversion.
+    """
+    cent = Decimal("0.01")
+    q = lambda value: _decimal(value).quantize(cent, rounding=ROUND_HALF_UP)
+    if direction not in ("consumption", "feed_in"):
+        raise ValueError("Unbekannter Abrechnungsbereich")
+    net = q(q(energy_amount) + q(base_amount) + q(extra_charges)
+            - q(advances) - q(additional_payments)
+            + (q(credits) if direction == "feed_in" else -q(credits)))
+    signed = -net if direction == "consumption" else net
+    return (signed + q(corrections)).quantize(cent, rounding=ROUND_HALF_UP)
+

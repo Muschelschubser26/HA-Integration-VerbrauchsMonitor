@@ -1,0 +1,35 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+*.zip
+*.log
+.DS_Store
+
+# Home Assistant runtime data and SQLite files
+*.db
+*.db-wal
+*.db-shm
+.storage/
+
+# Required source/documentation bundles (not generated release assets)
+!/docs/Dokumentation.zip
+!/tests/Regressionstests.zip
+!/tests/Protokolle.zip
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+.env
+secrets.yaml
+
+.cache/
+cache/
+.mypy_cache/
+.hypothesis/
+.tox/
+.nox/

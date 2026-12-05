@@ -40,4 +40,13 @@ def meter_entity_object_ids(name: str) -> dict[str, str]:
         "feed_in_week": f"{prefix}_wocheneinspeisung",
         "feed_in_month": f"{prefix}_monatseinspeisung",
         "feed_in_year": f"{prefix}_jahreseinspeisung",
+        "consumption_gross_price": f"{prefix}_verbrauch_arbeitspreis_brutto",
+        "feed_in_gross_price": f"{prefix}_einspeisung_verguetung_brutto",
     }
+
+
+def replacement_meter_number(reserved) -> str:
+    """Return a unique, human-readable physical replacement identifier."""
+    indices = [int(match[1]) for value in reserved
+               if (match := re.fullmatch(r"Zähler-(?:Austausch-)?(\d+)", str(value)))]
+    return f"Zähler-Austausch-{max(indices, default=0) + 1:03d}"

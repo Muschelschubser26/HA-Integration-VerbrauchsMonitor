@@ -6,14 +6,14 @@ database_optimize:
   description: Schreibt die Datenbank kompakt und atomar neu.
 database_export:
   name: Datenbank exportieren
-  description: Exportiert die lokale Datenbank nach www/verbrauchsmonitor.
+  description: Erstellt einen Datenbankexport außerhalb des öffentlichen www-Verzeichnisses. Der Download erfolgt über eine authentifizierte Administrator-HTTP-Route.
 database_import:
   name: Datenbank importieren
-  description: Importiert eine zuvor exportierte JSON-Datei aus www/verbrauchsmonitor und erstellt vorher eine Sicherung.
+  description: Importiert eine zuvor exportierte JSON-Datei aus dem privaten Verzeichnis config/verbrauchsmonitor/export und erstellt vorher eine Sicherung.
   fields:
     filename:
       name: Dateiname
-      description: Nur der Dateiname innerhalb von www/verbrauchsmonitor.
+      description: Nur der Dateiname innerhalb von config/verbrauchsmonitor/export.
       required: true
       selector:
         text:
@@ -47,3 +47,69 @@ set_billing_baseline:
         number:
           min: 0
           mode: box
+
+update_contract:
+  name: Vertrag aktualisieren
+  description: Aktualisiert die freigegebenen Brutto-Tarifwerte eines Vertrags und optional die Abrechnungsbasis eines zugeordneten Zählers. Nur Administratoren dürfen diesen Dienst aufrufen.
+  fields:
+    entry_id:
+      name: Integrationseintrag
+      required: true
+      selector:
+        text:
+    contract_id:
+      name: Vertragskennung
+      required: true
+      selector:
+        text:
+    vat_rate_percent:
+      name: Mehrwertsteuer in Prozent
+      selector:
+        number:
+          min: 0
+          max: 100
+          mode: box
+    purchase_price_gross_ct_kwh:
+      name: Brutto-Arbeitspreis Verbrauch
+      selector:
+        number:
+          min: 0
+          mode: box
+    feed_in_price_gross_ct_kwh:
+      name: Brutto-Einspeisevergütung
+      selector:
+        number:
+          min: 0
+          mode: box
+    base_price_gross:
+      name: Brutto-Grundpreis
+      selector:
+        number:
+          min: 0
+          mode: box
+    monthly_advance_gross:
+      name: Brutto-Monatsabschlag
+      selector:
+        number:
+          min: 0
+          mode: box
+    meter_id:
+      name: Zählerkennung für optionale Abrechnungsbasis
+      selector:
+        text:
+    previous_consumption_reading:
+      name: Verbrauchs-Endzählerstand
+      selector:
+        number:
+          min: 0
+          mode: box
+    previous_feed_in_reading:
+      name: Einspeisungs-Endzählerstand
+      selector:
+        number:
+          min: 0
+          mode: box
+    meter_changes:
+      name: Historische Zählerwechsel
+      selector:
+        object:
