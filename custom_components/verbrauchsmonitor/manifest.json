@@ -1,0 +1,22 @@
+{
+  "domain": "verbrauchsmonitor",
+  "name": "VerbrauchsMonitor",
+  "after_dependencies": [
+    "lovelace"
+  ],
+  "codeowners": [
+    "@Muschelschubser26"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http",
+    "frontend"
+  ],
+  "documentation": "https://github.com/Muschelschubser26/HA-Integration-VerbrauchsMonitor",
+  "integration_type": "hub",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Muschelschubser26/HA-Integration-VerbrauchsMonitor/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
