@@ -55,3 +55,63 @@ def accrued_annual_base_price(annual_gross: object, billing_start, now) -> Decim
         cursor = segment_end
     return min(amount, accrued).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
+
+
+def tariff_intervals(contract, history, start, end):
+    """Return effective tariffs over inclusive calendar dates; reject incomplete history."""
+    from datetime import date, timedelta
+    if end < start:
+        return []
+    stop = end + timedelta(days=1)
+    if not history:
+        return [(start, stop, contract)]
+    tariffs = sorted(((date.fromisoformat(item["effective_from"]), item) for item in history), key=lambda entry: entry[0])
+    previous = [entry for entry in tariffs if entry[0] <= start]
+    if not previous or len({day for day, _ in tariffs}) != len(tariffs):
+        raise ValueError("Incomplete tariff history")
+    tariffs = [(start, previous[-1][1])] + [(day, item) for day, item in tariffs if start < day < stop]
+    return [(day, following, tariff) for (day, tariff), following in zip(
+        tariffs, [day for day, _ in tariffs[1:]] + [stop], strict=True
+    )]
+
+
+def calendar_base_charge(tariff, start, stop):
+    """Gross base charge for [start, stop), rounded once per tariff interval.
+
+    Calendar years are prorated using actual days. Unlike the legacy forecast
+    helper, this is not capped at one year's charge for multi-year contracts.
+    """
+    from datetime import date
+    from calendar import isleap
+    annual = gross_decimal_from_net(tariff.get("base_price_net", 0), tariff.get("vat_rate", 19))
+    if annual is None:
+        raise ValueError("Invalid base tariff")
+    accrued = Decimal(0)
+    while start < stop:
+        boundary = min(date(start.year + 1, 1, 1), stop)
+        accrued += annual * Decimal((boundary - start).days) / Decimal(366 if isleap(start.year) else 365)
+        start = boundary
+    return accrued.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def billing_window(data, direction, today):
+    """Resolve the actual reading anchor and inclusive cutoff, not a calendar-month approximation."""
+    from calendar import monthrange
+    from datetime import date, timedelta
+    raw = (data.get(f"{direction}_baseline_period_start") or data.get("billing_period_start")
+           or data.get("billing_start") or data.get("contract_start"))
+    if not raw:
+        return None, today
+    start = date.fromisoformat(str(raw)[:10])
+    duration = data.get("billing_period_months")
+    if duration not in (None, ""):
+        months = int(duration)
+        if months < 1:
+            raise ValueError("Invalid billing duration")
+        year, month = divmod(start.year * 12 + start.month - 1 + months, 12)
+        month += 1
+        today = min(today, date(year, month, min(start.day, monthrange(year, month)[1])) - timedelta(days=1))
+    for key in ("billing_period_end", "billing_end", "contract_end"):
+        if data.get(key):
+            today = min(today, date.fromisoformat(str(data[key])[:10]))
+    return start, today

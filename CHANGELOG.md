@@ -1,3 +1,802 @@
+## 0.1.0 – R0255 (Prod-Freigabevorbereitung)
+
+- Release Notes: [Zusammenfassung seit Prod 0.0.1](RELEASE_NOTES.md) mit kurzen Stichpunkten zu neuen Funktionen, Verbesserungen und notwendigen Update-Hinweisen. Keine Qualitätssicherung oder Ausblicke in öffentlichen Release Notes. Verbindliche Pflege und Format-/Versionsprüfung im Release-Workflow. Keine Änderung der Integration oder Revision.
+
+- Fachlich unveränderter Beta-Stand R0255; Release-Kanal, Version und HACS-Asset auf Prod umgestellt. Keine neue Entwicklungsrevision.
+- Zählertausch, getrennte Abrechnung, direkte PDF-Anzeige, optionale Messrichtungen sowie Energie- und Leistungsumrechnung (Issue #2).
+- Korrekte Sensorzustandsklassen. Verbrauchs- und Einspeiseabrechnung, direkte PDF-Anzeige und meldungsfreies Protokoll laut praktischer Anwenderprüfung mit R0255.
+- Automatische Downloadstatistik, feste Asset-Namen, HACS-/hassfest-Workflow und gebündelte Dokumentation. Externe Freigabeprüfungen stehen noch aus.
+- Praktische Startdatumprüfungen bei Neuanlage und Zählertausch sowie Startzeitoptimierung auf Beta 0.1.1 verschoben; keine bestandene Laufzeitprüfung behauptet.
+- [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_PROD_0.1.0.md`).
+
+## 0.1.0-beta.1 – R0255 (Beta-Teststand)
+
+- Abrechnung erstellen und öffnen: Menü-Rückgabe mit explizit fehlenden Platzhaltern sicher normalisieren; direkter PDF-Aufruf nach gespeichertem Archiv für beide Messrichtungen und Zählerwechsel.
+- Wiederholte Übermittlung nach Commit liefert dieselbe Archiv-ID; kein erneuter Datenbankeintrag. Unerwartete Fehler werden protokolliert und lokalisiert angezeigt. Bei Präsentationsfehler nach Speicherung ist die erneute Anzeige ohne neue Abrechnung möglich.
+- Keine Änderung an Berechnungen, Sensoren, Datenbankschema oder historischen Abrechnungen. Prüfumfang: [R0255](docs/Dokumentation.zip) (`RELEASE_R0255.md`).
+
+## 0.1.0-beta.1 – R0254 (Beta-Teststand)
+
+- Spiegel-Sensoren: feste, zur Messrolle passende Geräte- und Zustandsklassen bereits bei Instanziierung; kumulative Energiezähler `energy` / `total_increasing` / `kWh`, Leistungswerte `power` / `measurement` / `W`. Keine Übernahme inkompatibler Quell-Zustandsklassen, auch bei ungültigen oder fehlenden Quellwerten.
+- Alle acht Zeitraum-Sensoren behalten ihre zulässigen Klassen. Keine Änderung der Messwertnormalisierung, Berechnung, Entity-IDs oder Datenhaltung. Bestehende Recorder-Statistik nicht automatisch umschreiben.
+- Prüfumfang und Grenzen: [R0254](docs/Dokumentation.zip) (`RELEASE_R0254.md`).
+
+## 0.1.0-beta.1 – R0253 (Prod-Freigabevorbereitung)
+
+- GitHub-Downloadstatistik mit automatischen Badges und unveränderlichen Asset-IDs.
+- Eigenständige Pflichtprüfungen für HACS und hassfest; Release-Dateinamen und Schutz vor Überschreiben bereits veröffentlichter Releases.
+- Korrekte Dokumentationsverweise auf das ZIP-Archiv, fiktive README-Beispiele und erweiterte Prüfung auf Laufzeit-/Cache-Dateien.
+- Prüfumfang und offene externe Abnahmen: [Release-Vorbereitung](docs/Dokumentation.zip) (`RELEASE_VORBEREITUNG.md`).
+
+## 0.1.0-beta.1 – R0252 (Beta-Teststand)
+
+- GitHub-Issue #2: zentrale Normalisierung von Energie auf kWh und Leistung auf W; Messwerterfassung, Zeitraumgrenzen, Reset, Historie, Statistik und Darstellung.
+- Keine ungefragte Umrechnung historischer Abrechnungen; unklare alte Zeitraumwerte nicht automatisch umrechnen. Details: `RELEASE_R0252.md`.
+
+## 0.1.0-beta.1 – R0251 (Beta-Teststand)
+
+- Startzeitpunkt der Zeitraumwerte bei erster gültiger Erfassung initialisieren und bei Zählerwechsel/Neustart erhalten; unabhängige Wiederherstellungsquellen.
+- Austauschvorschläge nur anhand vorbereiteter Kandidaten nummerieren; direktes Öffnen gespeicherter Abrechnung; robustere kombinierte Zählerformular-Erkennung und Cache-Invalidierung.
+- Prüfumfang und Grenzen: `RELEASE_R0251.md` in `docs/Dokumentation.zip`; Startzeitoptimierung bleibt separat.
+
+## 0.1.0-beta.1 – R0250 (Beta-Teststand)
+
+- Kombizähler: mindestens ein vollständiges Paar aus Zählerstand und Leistung; weitere Richtung ohne Pflicht zur Konfiguration. Kein Abrechnungsposten oder Sensor für leere Messrichtungen, spätere Ergänzung mit Vertragsprüfung möglich. Keine unnötigen Warnungen oder „(optional)“-Zusätze im kombinierten Dialog.
+- Projektarchiv: dauerhafte Bündelung von `docs/Dokumentation.zip`, Regressionstests und Protokollen im Release-Builder; Wiederherstellung in der Entwicklungskopie. Prüfumfang und Grenzen: `RELEASE_R0250.md` in `docs/Dokumentation.zip`.
+
+## 0.1.0-beta.1 – R0249 (Beta-Teststand)
+
+- Abrechnung nach Zählertausch: physische Vorgänger mit unbekanntem Installationsdatum bleiben im Abrechnungssnapshot enthalten. Chronologisch geführte Bestätigung je physischem Abschnitt und Messrichtung, lokalisierte bekannte Grenzstände, abweichende Eingaben nur im neuen Abrechnungssnapshot. Widersprüchliche Wechselhistorie wird abgewiesen. Bestehende zentrale Berechnung und archivierte Abrechnungen unverändert.
+- Zeitraumwerte: bekannte explizite Rücksetzzeitpunkte des logischen Zählers beim Austausch journalisieren und aus vorhandenen Nachweisen wiederherstellen. Karte verwendet den jüngsten belegten Zeitstempel der vier Zeitraumrollen derselben Messrichtung; keine erfundene Rücksetzzeit.
+- Kartenlayout: Status physischer Zähler rechtsbündig, Nummer links; bei schmalen Karten Umbruch möglich.
+- Beide Messrichtungen und kombinierte Konfigurationen, wiederholte Wechsel, Tarifgrenzen, Abrechnungskorrekturen und Wiederherstellung getestet. [Prüfstatus R0249](docs/Dokumentation.zip) (`RELEASE_R0249.md`). Startzeitoptimierung weiterhin zurückgestellt.
+
+## 0.1.0-beta.1 – R0248 (Beta-Teststand)
+
+- Nach vollständig bestätigtem Zählertausch sofortige Live-Messwertübernahme aus der konfigurierten Quelle ohne zusätzliche Verifikation. Gilt auch für bereits abgeschlossene Wechsel aus R0247; alte Bestätigungsdaten bleiben historisch erhalten, werden aber nicht mehr als Sperre verwendet. Allgemeine Validierung, Sicherheitsabfragen, Journal und nachträgliche Korrektur bleiben erhalten.
+- Optionale Wetterdaten für Prognosen: `sensor`, `number`, `input_number`, gemeinsame Prüfung der Einheiten und Plausibilität, Umrechnung von Niederschlag in mm und Temperatur in °C. Einheitlose Entitäten werden ausdrücklich dem erwarteten Feld zugeordnet; bestehende Zuordnungen bleiben erhalten. Tagesniederschlag und Gesamtregenzähler nicht gleichsetzen.
+- Regressionen, DE/EN, Bedienung und Grenzen: [R0248](docs/Dokumentation.zip) (`RELEASE_R0248.md`). Startzeitoptimierung bleibt zurückgestellt.
+
+## 0.1.0-beta.1 – R0247 (Beta-Teststand)
+
+- Aktive Zählerbearbeitung korrigiert ausschließlich den passenden aktiven physischen Messabschnitt; historischer Abrechnungsanfangsstand bleibt geschützt. Ein späterer, im aktiven Messabschnitt liegender Abrechnungsanfangsstand bleibt separat bearbeitbar. Journal und Korrekturhistorie bleiben erhalten.
+- Unbestätigte Messwerte nach Zählerwechsel sind nicht als aktueller physischer Zählerstand darzustellen. Eindeutige neue Beobachtung automatisch übernehmen, zweifelhafte gemeinsame Lesekopfquelle ausdrücklich bestätigen. Keine automatische Schätzung falsch gespeicherter Altstände.
+- Herkunft manueller Abrechnungsstände korrigiert; explizite Rücksetzzeit je Messrichtung wiederherstellen und anzeigen. Buchungsauswahl und leere Zählertauschkorrektur-Dialoge aktionsgerecht, Datenbankgrößen in KiB.
+- Pflichtregressionen für Verbrauch, Einspeisung und kombinierte Konfigurationen; Live-Zwischenstände ersetzen bestehende SQLite-Snapshots. Testdateien und Prüfprotokolle in getrennten ZIPs im Projektarchiv. Keine neue Startzeitoptimierung, kein DB-Reset.
+- Prüfstatus, Bedienung und Grenzen: [R0247](docs/Dokumentation.zip) (`RELEASE_R0247.md`).
+
+## 0.1.0-beta.1 – R0246 (Beta-Teststand)
+
+- Zählertausch-Untermenü für Durchführung und nachträgliche Zählerstandskorrekturen. Nur aktive Zähler in der normalen Zählerbearbeitung; vorbereitete Kandidaten bleiben löschbar.
+- Alte Endstände, neue physische Anfangsstände und belegte Abrechnungsreferenzen richtungsgetrennt korrigieren. Vorschau, Begründung, dauerhaftes Korrekturprotokoll und Wiederanlauf über das SQLite-Journal. Aktive Zählerbearbeitung verwendet dieselbe Referenzlogik; Änderungen an abgeschlossenen Wechseln und aktiven physischen Nummern werden ebenfalls journalisiert.
+- Die Abrechnungsfunktion liefert physische Messabschnitte mit korrekten Nummern und Ständen an Karte und neu erzeugte PDF-Dokumente. Tarife bleiben zeitlich getrennt; Gesamtenergie, Kosten und Kontostände bleiben zentral berechnet. Bereits gespeicherte Abrechnungen unverändert.
+- Wiederholte positive/negative Korrekturen in noch laufenden Kalenderperioden werden einmalig verrechnet, ohne Rohmesswerte umzuschreiben. Home-Assistant-Langzeitstatistik nach Abwärtskorrekturen noch gesondert abzunehmen.
+- Startzeitoptimierung bleibt dokumentiert und zurückgestellt. Prüfstatus und offene Punkte: [R0246](docs/Dokumentation.zip) (`RELEASE_R0246.md`).
+
+## 0.1.0-beta.1 – R0245 (Beta-Teststand)
+
+- Zählertausch: dauerhaftes SQLite-Write-ahead-Journal, idempotente Wiederaufnahme vor Sensorregistrierung, Verifikation der SQLite-Projektion, unveränderte logische Identität und explizite provisorische physische Nummer bis zur Korrektur.
+- Zählertausch-Vorschau: zusätzliche Kosten und Zahlungskorrekturen aus derselben Abrechnungslogik; Erfolgsmeldungen und Navigation für Zähleranlage, Zählertausch und Vertragsspeicherung.
+- Kernstart: die reine Laufzeitwarnung entfällt; Messwerte bleiben intern verfügbar. Die weitere Optimierung wird gemäß Freigabeentscheidung auf das folgende Release verschoben. Siehe [ToDo](docs/Dokumentation.zip) (`TODO.md`).
+- Entitätsauswahl: manuelle Eingabe und Fehlermeldung bleiben bei verzögertem Neuzeichnen erhalten.
+- Regressionen und Prüfgrenzen: [R0245](docs/Dokumentation.zip) (`RELEASE_R0245.md`).
+
+## 0.1.0-beta.1 – R0244 (Beta-Teststand)
+
+- Kernstart: priorisierte, abbrechbare Warteschlange pro Config Entry; Freigabe erst nach vollständiger Plattformregistrierung. Kontostandberechnung nachgelagert im Executor, gemeinsame Veröffentlichung von Wert und Attributen; laufende Quellereignisse zusammengefasst.
+- Prognose: Jahresbilanz und Abschlagsempfehlung teilen Recorder-Historie, Lernzustand, Modellberechnung und Zuverlässigkeit je logischem Zähler/Messrichtung. Nur ein aktiver Berechnungsverantwortlicher, Übernahme bei deaktiviertem/entferntem Ausgangssensor.
+- Diagnostik: Sensoraufbau und übrige Plattformzeit getrennt; Hintergrund-Wartezeit, aktive Laufzeit sowie Historien- und Modellphasen getrennt. Warnung bei Kernstart ab drei Sekunden bleibt erhalten.
+- Neue Laufzeitregressionen mit simulierten HA-Schnittstellen und blockierten Historien-/Restore-Aufgaben; bisherige fachliche Regressionen erneut ausgeführt. Keine neue Datenbankmigration oder Entitäts-ID. Details und reale HA-Prüfgrenzen: [R0244](docs/Dokumentation.zip) (`RELEASE_R0244.md`).
+
+## 0.1.0-beta.1 – R0243 (Beta-Teststand)
+
+- Kernstart: unveränderte Konfiguration ohne erneute Tabellenprojektion; gemeinsame schlanke Ledger-Abfrage, nachgelagerte Ressourcenregistrierung und Laufzeitmessung der Startphasen.
+- Zählertausch: Vertragsnamen, lokalisierte Vorschau, gemeinsame Abrechnungslogik, bestätigte physische Anfangsstände statt alter Live-Messwerte, unveränderte logische Identität und historischer Segmentdatensatz.
+- Lösch-/Resetdialoge: semantisch stabile Symbole, ausdrückliche Bestätigung, Auswahl erhalten, verkürzte Hinweise und zeilenweise Auflistung.
+- Datenbank-Backup: nummerierte konsistente SQLite-Sicherungen mit Integritätsprüfung, Überschreibschutz und sicherer Löschung nur manueller Backups.
+- Regressionen erweitert; Prüfumfang und Grenzen siehe [R0243](docs/Dokumentation.zip) (`RELEASE_R0243.md`).
+
+## 0.1.0-beta.1 – R0242 (Beta-Teststand)
+
+- Start: serialisierte, abbrechbare Perioden-/Prognose-Wiederherstellung; Kernstartzeit ab drei Sekunden protokolliert.
+- Dialogtexte gestrafft, Du-Ansprache, Vertragsauswahl mit Zeilenumbruch, Datenbanklabel fett, zentrale Warnsymbole und responsive Textkürzung.
+- Zentraler Button-Katalog, generierte native DE/EN-Beschriftungen und semantische Referenzen.
+- Zählertausch: editierbare Endstand-Pflichtfelder mit historischer SQLite-Vorgabe, sichere Fallbacks, lokale Zeitanzeige, explizite physische Anfangsstände und idempotente Periodenfortschreibung.
+- Vertragsreset unabhängig vom Zählerreset; Historie und Periodenwerte bleiben erhalten, Richtungsverträge erneut zuordenbar.
+- Ergänzte Regressionen und Entwicklungsstandard. Prüfumfang und offene HA-Laufzeitprüfungen: [R0242](docs/Dokumentation.zip) (`RELEASE_R0242.md`).
+
+## 0.1.0-beta.1 – R0241 (Beta-Teststand)
+
+- Vollständiger Quellcodeabgleich R0239/R0240: bisherige Integrationsmodule und die vereinbarten R0240-Änderungen erhalten.
+- Dialogadapter: begrenzte Discovery in Capture-Phase, verspätete verschachtelte Formular-Render-Roots, versionierte Frontend-Imports; Lesekopf und Messwertvorschau unabhängig von der Footer-Initialisierung.
+- Semantische Button-Kennungen mit zentralen Texten und Farben; Abbrechen links, destruktive Bestätigung rot. Keine neue fachliche Speicheraktion.
+- Verbrauchsübersicht: gleiche normalgewichtige Abschnittsüberschriften, Datum inline klein/grau, keine zusätzliche Trennlinie.
+- Cancellable Hintergrundinitialisierung der Tages-, Perioden- und Prognosesensoren, gemeinsame Reset-Abfrage, weniger Runtime-Store-Executor-Aufrufe; Laufzeitmessung im Zielsystem ausstehend.
+- 917 bestandene Regressionstests, vier Subtests, ein wegen Browserrichtlinie übersprungener PDF-Test. Details und offene Punkte im [Prüfprotokoll R0241](docs/Dokumentation.zip) (`RELEASE_R0241.md`).
+
+## 0.1.0-beta.1 – R0240 (lokaler Beta-Teststand)
+
+- Abrechnungskarte ausschließlich lesend; optionaler individueller Kartentitel, bisheriger Titel als Fallback, bewusst leerer Titel ohne reservierte Zeile. Abrechnungszeitraum zuerst; Abrechnungsstand mit blauem Richtungsnamen und 4 px zusätzlichem Abstand. Richtungsbezogene Zeiträume aus dem Backend.
+- Einheitliche Abschnittsköpfe in der Verbrauchsübersicht; Rücksetzdatum klein und inline. Lesekopfauswahl mit Tasmota- und richtungsbezogenen Suchbegriffen, konservativer Metadatenfilterung, sortierter Entitätsliste und manueller vollständiger ID-Eingabe.
+- Dialogtexte, Statussymbole und Rücksetzungshistorie angepasst; Zählertausch nutzt nachweislich vor dem Tausch erfasste Messwerte.
+- Automatische Abrechnung mit Vorprüfungen, begrenzten Wiederholungen, persistenter Meldung und Archivierung vor der Übernahme neuer Anfangsstände. Gemeinsamer Ledger-Snapshot beim Sensor-Setup.
+- Erweiterte Browser-, SQLite- und Fachregressionen; keine Prod-Freigabe. Details und verbleibende Einschränkungen: [R0240](docs/Dokumentation.zip) (`RELEASE_R0240.md`).
+
+## 0.1.0-beta.1 – R0239
+
+Teilweise Stabilisierung auf Basis R0238. Details, Tests und offene Freigabepunkte: [Prüfprotokoll](docs/Dokumentation.zip) (`RELEASE_R0239.md`).
+
+## 0.1.0-beta.1 – R0238 (Beta-Teststand)
+
+- Release-Standard: stabile SemVer-Prod-Tags, Beta-Prereleases, konstante HACS-Asset-Namen, zentrale Version/Revision/Umgebung; getrennte Downloadstatistik als Zielvorgabe.
+- Dialognavigation mit Abbrechen, Zurück und direktem Öffnen gespeicherter Abrechnungen über den Vorschauadapter; nativer Fallback bleibt erhalten. Statussymbole semantisch vereinheitlicht, DE/EN-Feldbeschriftungen mit Doppelpunkt, Monatsabschlag bearbeiten im Singular.
+- Verbrauch vor Einspeisung in systemseitigen Auswahloptionen. Austausch-Nummern anhand des höchsten vorhandenen/reservierten Werts; Austauschkennzeichnung nach Aktivierung entfernt.
+- Lesekopferkennung priorisiert Originalnamen vor manuell vergebenen IDs und Namen, Konflikte und fehlende Messwerte werden getrennt angezeigt.
+- Additive SQLite-Tabelle für Perioden-, Reset- und Lernzustände; einmaliger Import aus bisherigen HA-Stores, keine neuen fachlichen Store-Dateien. JSON-Download im RAM. Historische Rückfallquellen bleiben erhalten; vollständige HA-Konfigurationsmigration und reale Laufzeitprüfung noch offen.
+- Aktualisierte Tests und projektübergreifender [Entwicklungsstandard](docs/Dokumentation.zip) (`ENTWICKLUNGSSTANDARD.md`); Prüfstatus siehe [R0238](docs/Dokumentation.zip) (`RELEASE_R0238.md`).
+
+## 0.0.2-beta.12 – R0237 (Beta-Teststand)
+
+- Tasmota-SML-Profil Version 2 in der vorhandenen `verbrauchsmonitor.db`: E320 E_in/E_out, E_in/E_out, E320 und E am Namensanfang als absteigende Prioritäten; vermutete Leseköpfe vor allgemeinen Geräten. Keine SONOS-Geräte in der allgemeinen Lesekopfauswahl.
+- Eindeutige Rollen anhand der Originalnamen, Einheiten und Gerätezugehörigkeit; bereits belegte Leseköpfe bleiben sichtbar, belegte Quellen werden nicht zugewiesen und ausdrücklich gekennzeichnet. Aktueller HA-Selektortyp `ha-selector` und älterer Selektortyp unterstützt; Formularentwurf, Entitätsfelder und Messwertvorschau aktualisiert.
+- LGZ E320: geprüfte SML-Hex-Kennung in aufgedruckte Zählernummer umwandeln; nicht belegte Formate manuell erfassen. Rohkennung getrennt speichern, manuelle Nummer unverändert respektieren; alte Kennung beim Zählertausch im physischen Abschnitt archivieren.
+- Vertragslöschung: Erfolgsmeldung mit OK und Rückkehr zum Hauptmenü. Verbrauchs- und Einspeisungsvertragszuordnungen schützen. Reset: individuelle Warntexte, explizite Bestätigung, Fehlerpfad ohne irreführende Erfolgsmeldung, OK und Hauptmenü; rotes Fertigstellen ausschließlich im vollständigen Datenbankreset. „Periodenwerte zurücksetzen“ statt „Reset der Periodenwerte“.
+- PDF: einzeilige Tabellenwerte und Überschriften, inhaltsabhängige Spaltenbreiten und Schriftgröße; unveränderte Berechnung und Ausrichtung des Ergebnisbetrags.
+- Neue und aktualisierte Regressionstests; Details und Grenzen: [R0237](docs/Dokumentation.zip) (`RELEASE_R0237.md`).
+
+## 0.0.2-beta.11 – R0236 (Beta-Teststand)
+
+- Lesekopfprofile in `verbrauchsmonitor.db` (`vm_reader_profiles`), beginnend mit Tasmota SML/E320. Die Profilkennung berücksichtigt Gerätezugehörigkeit, Integrationsplattform und eindeutige Sensorrollen, einschließlich fehlender Einheiten/Geräteklassen im bestätigten Profil.
+- Dropdown mit neutraler Standardauswahl, erkannten Profilen zuerst und weiteren möglichen Geräten danach. Keine automatische Gerätewahl; uneindeutige Rollen bleiben manuell zuzuordnen. Messwertvorschau zeigt die Profil-Einheit bei fehlender Quellmetadaten.
+- Kompatible Geräteabfrage über `DeviceRegistry.async_get()` statt der veralteten Geräte-Mapping-API; keine zusätzliche Datenbankdatei.
+- Versionierte Profile werden ohne Duplikate ergänzt, beim Datenbankreset erhalten und bei JSON-Export/Import und SQLite-Sicherung berücksichtigt.
+- Zählerlöschung: statusgerechte Bestätigung, Erfolgsmeldung mit OK und Rückkehr ins Hauptmenü; aktive und vorbereitete Zähler bleiben löschbar.
+- Neue Regressionstests für Referenzgeräte, ausgeschlossene Messsteckdosen, Mehrdeutigkeiten, Quellbelegung, Profilmigration, Sicherung, Reset und Wiederherstellung sowie Navigation.
+- Prüfstatus: [R0236](docs/Dokumentation.zip) (`RELEASE_R0236.md`).
+
+## 0.0.2-beta.10 – R0235 (Beta-Teststand)
+
+- Zählerverwaltung: vorbereitete Austauschzähler bearbeiten und löschen; aktive Zähler für Abschläge, Buchungen und Prognosen filtern.
+- Zähleranlage: direkter Auswahlablauf für reguläre Einrichtung oder Austauschvorbereitung, mit vorgeschlagener Austausch-Zählernummer und abschließendem Fertigstellen.
+- Lokale Lesekopferkennung mit eindeutiger Zuordnung, manuellem Fallback, Statussymbolen und laufender Messwertvorschau beim Anlegen und Bearbeiten.
+- PDF: Zeitraum und Berechnung einzeilig; Aktion „Abrechnung erstellen“ vor der Vorschau.
+- Prognosebeschreibung: echte Zeilenumbrüche statt Escape-Sequenzen.
+- PDF-Browsertest durch Anwender; automatisierte Inhaltsprüfungen bleiben verpflichtend.
+- Prüfstatus: [R0235](docs/Dokumentation.zip) (`RELEASE_R0235.md`).
+
+## 0.0.2-beta.9 – R0234 (Beta-Teststand)
+
+- Leere Karten- und Abschnittstitel ohne reservierten Überschriftenbereich.
+- Zwischenabrechnungen bis zum lokalen Tagesstichtag; nicht mögliche Jahresabrechnungen entsprechend gekennzeichnet.
+- PDF: lokalisierte Abschlagsgruppen ohne doppelte Zeile, MwSt., Gesamtzahlungen, Stand zum Stichtag und ausgerichteter Ergebnisbetrag.
+- Dauerhaft gespeicherte Abrechnungsnummern und entsprechende PDF-Dateinamen; Migration vorhandener Abrechnungen mit Sicherung.
+- Einheitliche Buttonfarben: Petrol für Fertigstellen, Dunkelblau für Abrechnung speichern.
+- Vereinfachte Ersatz-Zähler-Vorbereitung mit automatischer Nummer und Übernahme der bestehenden logischen Konfiguration; Korrektur der physischen Nummer nach Aktivierung.
+- Prüfstatus: [R0234](docs/Dokumentation.zip) (`RELEASE_R0234.md`).
+
+## 0.0.2-beta.8 – R0233 (Beta-Teststand)
+
+- Fällige Abschläge automatisch in Kontostand, Prognose und neuer Abrechnung berücksichtigen; explizite Abschlagsbuchungen ersetzen den Monatsbetrag. Keine zusätzliche Zahlungsbestätigung.
+- Rückwärtsnavigation und ESC zentralisiert; redundante Menüeinträge ausgeblendet.
+- Initiale Prognoseberechnung als Hintergrundtask nach Registrierung. Vollständige Laufzeitmessung offen.
+- Prüfstatus: [R0233](docs/Dokumentation.zip) (`RELEASE_R0233.md`).
+
+## 0.0.2-beta.7 – R0232 (Beta-Teststand)
+
+- Footer ohne redundante Rückkehr-Menüeinträge bei aktivem Adapter und ohne Abbrechen bei Zurück. Abschnittsbeschriftung angepasst.
+- Zahlungsdarstellung im PDF ergänzt; fällige Abschläge separat. Feste Referenzfälle für bestätigte Zahlungen und Abrechnungsparität.
+- 823 Tests und 4 Subtests bestanden. Einschränkungen und offene Realtests: [R0232](docs/Dokumentation.zip) (`RELEASE_R0232.md`).
+
+## 0.0.2-beta.6 – R0231 (Beta-Teststand)
+
+- Gemeinsame Abrechnungsberechnung für Kontostand, Dashboard und neue PDF-Abrechnungen; eindeutige Abrechnungsgrenzen, kWh-Normalisierung, historisierte Tarifabschnitte, tatsächliche Zählerwechsel und zugeordnete Buchungen.
+- Grundpreis pro Kalendertag mit korrekten Schaltjahren, historischen Tarifabschnitten und einem Grundpreis pro Verbrauchsvertrag.
+- Keine eigene Ersatz-Kostenberechnung im Dashboard; fehlende Grenzwerte werden nicht geschätzt. Historische Abrechnungen bleiben unverändert.
+- Generische Rückwärtsnavigation mit temporären Formulareingaben, separate Back-Anforderung und zentraler Footer-Adapter. Navigationscheckboxen und die Abbrechen-Auswahl beim Löschen einer Abrechnung durch echte Navigation bzw. fachliche Löschbestätigung ersetzt.
+- Rot für Abbrechen, Grün für Schließen, Primärfarbe (Standard blau) für Zurück, Weiter, OK und Fertigstellen. Native HA-Validierung und Abschlussaktionen bleiben erhalten.
+- 822 automatisierte Tests und 4 Subtests bestanden, darunter 7 neue Verhaltens-/Browserprüfungen. Kein vollständiger HA-Laufzeittest; Details und Kompatibilitätsgrenzen siehe [R0231](docs/Dokumentation.zip) (`RELEASE_R0231.md`).
+
+## 0.0.2-beta.5 – R0230 (Teilumsetzung/Teststand)
+
+- Kontostand und Prognose verwenden gebuchte Abschläge; fällige Abschläge werden separat ermittelt.
+- Zahlungsgruppen berücksichtigen nur zugeordnete Buchungen und fassen keine durch Zahlungslücken getrennten Monate zusammen.
+- Dashboard bevorzugt den Abschlagsbetrag des Kontostandsensors. Buchungen außerhalb des Abrechnungszeitraums werden bei Kontostandskorrekturen ausgeschlossen.
+- Regressionstests für die neue fachliche Vorgabe angepasst und einen verhaltensbasierten Test für Zahlungslücken, fällige und gebuchte Abschläge ergänzt.
+- Offen: vollständige Dialognavigation und Buttonfarben, einheitliche Grundpreis-/Tarifberechnung, vollständige PDF-/Kartenübereinstimmung. Siehe [Prüfprotokoll](docs/Dokumentation.zip) (`RELEASE_R0230.md`).
+
+## 0.0.2-beta.4 – R0229 (Beta-Teststand)
+
+- Kompaktes A4-Abrechnungslayout mit verkleinerten Kopf-, Tabellen- und Ergebnisabständen. Standardabrechnungen passen auf eine Seite; umfangreiche Abrechnungen behalten Seitenumbrüche.
+- Abrechnungswerte bleiben unverändert; offene Abweichungen zur Dashboard-Karte und Navigationsanforderungen bleiben bestehen.
+- Prüfstatus: [R0229](docs/Dokumentation.zip) (`RELEASE_R0229.md`).
+
+## 0.0.2-beta.3 – R0228 (Teilumsetzung/Teststand)
+
+- Vertragsbeginn: erster Tag des Folgemonats als Standard; initialer Abrechnungsbeginn automatisch.
+- Verbrauchsübersicht: optionaler Titel und Mehrzählermodus mit sortierbaren Anzeigebereichen.
+- Zählertausch ohne Kandidaten: Rückkehr statt Vorschau. Vertragslöschbestätigung: Fertigstellen.
+- Prüfungen und offene Anforderungen: [R0228](docs/Dokumentation.zip) (`RELEASE_R0228.md`). Keine Produktionsfreigabe.
+
+## 0.0.2-beta.2 – R0227
+
+- Die Prognoseauswahl verwendet je nach Anzahl der angezeigten Zählerstände die Einzahl oder Mehrzahl. Die Beschriftungen der Wetter- und Umgebungsfelder enden mit einem Doppelpunkt.
+- „Monatsabschlag ändern“ zeigt die Vertragsnamen oberhalb der Stromzählerauswahl und den aktuell gültigen Abschlag des jeweiligen Abrechnungsbereichs. Ein ab dem Folgemonat geänderter Betrag erscheint direkt dahinter in Klammern.
+- Nach der Vertragsauswahl geht der Zählerassistent direkt zu „Physische Zähler“ bei zwei Messrichtungen oder zur Zählereingabe bei einer Messrichtung. Vertragsdetails werden unter „Vertragsdaten“ gepflegt.
+- Beim Anlegen eines Zählers ist für jede gewählte Messrichtung ein passender Vertrag Pflicht. Die Felder heißen „Verbrauchsvertrag“ und „Einspeisungsvertrag“.
+- Im Zählerassistenten steht die Checkbox zur Vorbereitung eines Zählertauschs über „Messrichtungen:“.
+- Der Vertragsbeginn ist ein Pflichtfeld. Das optionale Vertragsende steht direkt darunter.
+- Das Datumsfeld „Vertragsänderung“ entfällt in Schritt 1 des Vertragsassistenten.
+- Beim Anlegen eines Vertrags lässt sich in Schritt 1 oberhalb des Anbieters „Für Vertragswechsel vorbereiten“ auswählen.
+- „Abrechnungen löschen“ startet mit leerer Auswahl, auch bei nur einer gespeicherten Abrechnung und nach dem Abbrechen der Löschbestätigung.
+- Das manuelle Tarifdatum und die Tarifbestätigung im Abrechnungsdialog entfallen. Der erste Tarif gilt ab Vertragsbeginn.
+- Abrechnungs-PDFs verwenden das freigegebene Muster mit Vertragskopf, Zählerstandstabelle, Netto-/Umsatzsteuer-/Bruttospalten, gebuchten Zahlungen und hervorgehobenem Ergebnis.
+
+- Die gemeinsame Mehrwertsteuer-Checkbox steht bei Grund- und Arbeitspreis direkt unter dem Preis für den neuen Abrechnungszeitraum.
+- Bei fehlendem Anfangszählerstand zeigt die laufende Abrechnung einen Hinweis, bevor der neue Tarif auf Verbrauch angewendet wird.
+- Im Vertragsdialog lassen sich Grund- und Arbeitspreis für den nächsten Abrechnungszeitraum optional vormerken. Die Umschaltung nutzt die Vertragsgrenze und historisiert den bisherigen Tarif.
+- Der Kopf der Verbrauchsübersicht übernimmt den Titelstil und den kompakten Abstand der Abrechnungskarte.
+- In der Verbrauchsübersicht steht die Einheit kWh klein und dezent direkt neben dem Messwert.
+
+## 0.0.2-beta.1 – R0226
+
+- „Abrechnung anzeigen“ öffnet die PDF-Vorschau als Schaltfläche im aktuellen Fenster. „Abrechnung speichern“ lädt dasselbe PDF herunter.
+
+- Die PDF-Regressionstests decken Desktop- und Mobilprofile sowie zweiseitiges Rendering und den bytegleichen Download ab.
+- Die Verbrauchsübersicht verwendet eine eigene CSS-Klasse für den Kachelkopf. Die Zeitraumbeschriftung steht über der Zahl, das Symbol über der Einheit.
+- Die Vorschau rendert PDF-Seiten lokal mit PDF.js. Die eigenständige Ersatzansicht zeigt die Abrechnung ohne eingebetteten PDF-Viewer.
+## 0.0.2-beta.1 – R0225
+
+- Aktuelle Zählerstände werden auch bei konfigurierten Zählerentitäten ohne Einheitenmetadaten vorbelegt.
+
+- Abrechnungsergebnis und Löschbestätigung verwenden native Optionsformulare. Die Kartenressource erhält eine neue Versionskennung.
+## 0.0.2-beta.1 – R0224
+
+- Regressionstests sichern die PDF-Vorschau, den separaten Download und die Zugriffskontrolle ab.
+- Der Menüpunkt und der Titel des Untermenüs heißen jetzt „Abrechnungen“.
+- Die Menüaktion und der Dialogtitel heißen jetzt „Abrechnungen löschen“.
+
+## 0.0.2-beta.1 – R0223
+
+- Zeitraumkacheln mit Icon rechts und kleinerer Einheit. Der Tagessensor erholt sich beim ersten gültigen Messwert nach einem verpassten Tageswechsel.
+
+## 0.0.2-beta.1 – R0222
+
+- Die Bestätigung zum Löschen einer Abrechnung bietet die Aktionen Abbrechen und Löschen. Abbrechen führt zur Auswahl zurück.
+
+## 0.0.2-beta.1 – R0221
+
+- Der Abrechnungsdialog öffnet eine PDF-Vorschau mit eigener Schaltfläche zum Speichern.
+
+## 0.0.2-beta.1 – R0220
+
+- Zum Abrechnungsbeginn passende gespeicherte Anfangszählerstände werden editierbar vorbelegt.
+
+## 0.0.2-beta.1 – R0219
+
+- Abrechnungen erfassen Verbrauch und Einspeisung je Zähler in getrennten Feldern. Bei Stichtag heute sind die aktuellen Zählerstände editierbar vorbelegt.
+
+## 0.0.2-beta.1 – R0218
+
+- Jahres- und Zwischenabrechnungen können geprüfte Grenzstände erfassen, Beträge in SQLite archivieren und daraus lokal ein PDF herunterladen.
+- Verbrauch und Einspeisung behalten eigene Tarife, Buchungen und Salden. Verbrauchsgrundpreise werden anteilig angesetzt.
+- Bedienung und Grenzen der historischen Daten sind in [Abrechnungen](docs/Dokumentation.zip) (`ABRECHNUNGEN.md`) dokumentiert.
+
+## 0.0.2-beta.1 – R0217
+
+- Abrechnungen zeigen je Vertrag den vorherigen Zeitraum für die Jahresabrechnung und den aktuellen Zeitraum für die Zwischenabrechnung. Bei der Zwischenabrechnung ist der heutige Tag als Stichtag vorbelegt.
+- Das erweiterte Quellenarchiv speichert zugeordnete Messrichtungen, Buchungen, Abschlagsdaten, Tarife und dokumentierte physische Zählerabschnitte. Bestehende Archive bleiben lesbar.
+- Die archivierten Quelldaten enthalten noch keine historische Neuberechnung von Abrechnungsbeträgen.
+
+## 0.0.2-beta.1 – R0216
+
+### Rücksetzzeitpunkt – zentrale, dauerhafte Quelle
+- Der Zeitpunkt der ausdrücklich bestätigten gemeinsamen Zähler-/Periodenrücksetzung wird zusätzlich in einem eigenen Store je physischem Zähler und Messrichtung gespeichert.
+- Tages-, Wochen-, Monats- und Jahreswechsel verändern diesen Rücksetzzeitpunkt nicht mehr. Die Anzeige verwendet ausschließlich diesen zentralen Zeitstempel und niemals den Beginn eines Tages oder einer Kalenderperiode.
+- Bestehende abgeschlossene Rücksetzungen werden bei Bedarf verlustfrei aus der Rücksetzungshistorie übernommen. Fehler beim Lesen optionaler Rücksetzmetadaten verhindern nicht mehr das Anlegen der Sensoren.
+- Der zentrale Zeitstempel wird zusammen mit den Perioden-Stores geschrieben und in denselben Rollback-Mechanismus einbezogen.
+
+### Dashboard-Karte „Verbrauchsübersicht“
+- Zeitraum-Kacheln verwenden die gewünschte zentrierte Darstellung: Bezeichnung, Kalendersymbol darunter und Messwert in einer eigenen Zeile.
+- Die zweispaltige Anordnung bleibt erhalten; Schriftgröße und Innenabstände reagieren auf die verfügbare Kartenbreite. kWh-Werte bleiben vollständig in einer Zeile.
+- Die Anzeige des zentralen Rücksetzzeitpunkts bleibt bei aktivierter Option auch nach Tages-/Periodenwechseln und Home-Assistant-Neustarts erhalten.
+
+### Qualitätssicherung
+- Ergänzte Regressionstests für zentrale Rücksetzzeitstempel, Migration aus der Rücksetzungshistorie, Rollback-Einbindung, Erhalt über Kalenderwechsel und Kartenlayout.
+- Bestehende Berechnungs-, Buchungs-, Tarif-, Datenbank- und Abrechnungslogik bleibt unverändert.
+
+
+
+## 0.0.2-beta.1 – R0215
+
+
+### Dashboard-Karten – Darstellung
+- Zeitraum-Kacheln zeigen Bezeichnung links und Kalendersymbol rechts in einer gemeinsamen Kopfzeile; der Messwert steht darunter in einer Zeile neben der Einheit. Das zweispaltige Layout bleibt auch auf schmalen Displays erhalten und verwendet kompakte, responsive Abstände.
+- Alle kWh-Werte in allen drei Karten werden mit genau drei Nachkommastellen und lokalisiertem Dezimalkomma angezeigt (z. B. 100,000 kWh, 100,500 kWh, 100,999 kWh).
+- Einspeiseleistung wird in der Hauptkarte ausschließlich für die Anzeige als positiver Betrag dargestellt. Sensorzustand und sämtliche internen Berechnungen bleiben unverändert.
+- Die Abschnittsüberschriften „Verbrauch:“ und „Einspeisung:“ erhalten den abschließenden Doppelpunkt.
+- Der vertikale Abstand zwischen Kartentitel, Abschnittsüberschrift und Kacheln der Hauptkarte wurde reduziert.
+
+### Rücksetzzeitpunkt
+- Tages- sowie Wochen-/Monats-/Jahres-Zeitraumsensoren veröffentlichen den expliziten gemeinsamen Rücksetzzeitpunkt zusätzlich als `last_reset_at` und `period_start_at`. Die Verbrauchsübersicht kann damit bei aktivierter Option den beim gemeinsamen Zurücksetzen gespeicherten Zeitpunkt einschließlich Uhrzeit anzeigen; Tages-/Periodenbeginn wird nicht ersatzweise als gemeinsamer Reset ausgegeben.
+
+### Qualitätssicherung
+- Berechnungs-, Buchungs-, Tarif- und Abrechnungslogik bleiben unverändert.
+- Regressionstests prüfen die feste kWh-Formatierung, positive reine Einspeiseleistungsanzeige, kompakte Zeitraumkachel-Struktur, Doppelpunktformatierung und Weitergabe des Rücksetzzeitpunkts.
+
+## 0.0.2-beta.1 – R0214
+
+### Ressourcenoptimierung – Dashboard
+- Alle drei Dashboard-Karten vergleichen vor einem Neuaufbau eine kompakte Signatur der VerbrauchsMonitor-Sensorzustände. Home-Assistant-Aktualisierungen ohne Änderungen an den relevanten Sensoren lösen dadurch kein vollständiges Karten-Rendering mehr aus.
+- Die Signatur berücksichtigt Sprache, Zustand und die für die Kartenanzeige relevanten Zähler-, Einheiten-, Präzisions- und Rücksetzattribute.
+- Die Kartenhöhen-Schätzung wird anhand der tatsächlich gerenderten Kacheln dynamisch ermittelt; die sichtbare Kartenhöhe bleibt intrinsisch vom Inhalt abhängig.
+
+### Anzeige und Rücksetzzeitpunkt
+- kWh-Werte in der Verbrauchsübersicht werden immer mit genau drei Nachkommastellen dargestellt.
+- Der optionale Rücksetzzeitpunkt verwendet den gespeicherten zentralen Zeitstempel `last_reset_at` (mit Kompatibilitätsfallback auf `last_reset`), nicht den Beginn des Tages oder einer Abrechnungsperiode.
+
+### Qualitätssicherung und Abgrenzung
+- Bestehende Berechnungs-, Buchungs- und Datenbanklogik wurde nicht verändert.
+- Die SQLite-Sicherung nach Schreibvorgängen bleibt unverändert, damit das bisherige Sicherungsniveau nicht ohne Laufzeitmessungen und zusätzliche Wiederherstellungstests reduziert wird.
+- Recorder-Historienabfragen und Prognoseberechnungen wurden in dieser Revision noch nicht zusammengeführt oder gedrosselt; dafür ist eine separate, messwertgestützte Änderung mit Laufzeittests erforderlich.
+- Ein vollständiger Home-Assistant-Laufzeittest bleibt vor Prod erforderlich.
+
+## 0.0.2-beta.1 – R0213
+
+### Dashboard-Karten
+- Fehler in den Zeitraum-Sensorattributen behoben: Tages-, Wochen-, Monats- und Jahressensoren veröffentlichen jetzt jeweils eine eindeutige `vm_role` (`consumption_*` bzw. `feed_in_*`). Dadurch werden die acht Zeitraumwerte im Editor korrekt gefunden und können ausgewählt werden.
+- Die Verbrauchsübersicht zeigt ausschließlich ausdrücklich ausgewählte, vorhandene und numerisch verfügbare Entitäten. Nicht ausgewählte oder nicht verfügbare Werte erzeugen keine leeren Kacheln; leere Verbrauchs-/Einspeisebereiche werden ausgeblendet.
+- Die Stromzählerauswahl kann bei der Verbrauchsübersicht wie bei der Hauptkarte je Karteninstanz ausgeblendet werden. Die Auswahl bleibt intern gespeichert.
+- Der Periodenkarten-Editor hält bei unveränderten `setConfig`-Rückmeldungen seinen DOM-Zustand stabil, damit Eingabefelder und Dropdowns nicht durch identische Konfigurations-Echos ersetzt werden.
+- Beim Wechsel des Stromzählers werden nur Zeitraumwerte angeboten, die für den neu gewählten aktiven Zähler tatsächlich vorhanden sind; nicht passende Auswahlwerte werden aus dem Kartenentwurf entfernt.
+
+### Template-Integration-Isolation
+- Die in R0212 ergänzten Isolationstests und die Dokumentation bleiben enthalten. Es wurde keine Abhängigkeit oder Konfigurationsänderung an Home Assistants `template`-Integration eingeführt.
+
+### Qualitätssicherung
+- Regressionstests für alle acht Zeitraumrollen, die Sensor-Metadaten, leere Werte, optionale Zählerauswahl und stabile Editor-Konfiguration ergänzt.
+- Keine Änderung an Zahlungs-/Buchungslogik, Tarifberechnungen, historischen Abrechnungen oder Datenbankschema.
+- Ein vollständiger Home-Assistant-Laufzeittest bleibt vor Prod erforderlich.
+
+## 0.0.2-beta.1 – R0212
+
+### Dashboard-Karten
+- Dritte eigenständige Karte „VerbrauchsMonitor – Verbrauchsübersicht“ ergänzt: Tag, Woche, Monat und Jahr für Verbrauch und Einspeisung.
+- Zeitraumwerte lassen sich je Richtung hinzufügen, entfernen und sortieren; Drag & Drop sowie Auf-/Ab-Schaltflächen stehen zur Verfügung.
+- Startdatum und Uhrzeit der letzten Rücksetzung können optional angezeigt werden.
+- Die Stromzählerauswahl der bestehenden Übersichtskarte kann über den Karteneditor ausgeblendet werden; Standard bleibt sichtbar.
+- Alle Karten und Karteneditoren filtern nun ausschließlich explizit aktive physikalische Stromzähler. Inaktive, vorbereitete und ersetzte Zähler bleiben historisch erhalten, werden aber nicht als Live-Kartenwerte angeboten.
+- Karteneditoren werden nicht mehr bei jeder Home-Assistant-Zustandsaktualisierung neu aufgebaut; Eingaben und geöffnete Auswahlfelder bleiben während der Bearbeitung bestehen.
+- Der Editor verwendet weiterhin einen lokalen Konfigurationsentwurf; Speichern/Abbrechen erfolgt über den Lovelace-Editor.
+
+### Sensor-Metadaten
+- Tages- und Periodensensoren erhalten konsistente Zähler-ID-, Zählername- und Statusattribute zur sicheren Kartenzuordnung.
+- Die Erzeugung von Live-Entitäten wird für nicht aktive Zähler zentral unterbunden; historische Daten und Abrechnungen werden nicht gelöscht.
+
+### Qualitätssicherung
+- Regressionstests für Karteneintrag, Zeitraumrollen, aktive Zählerfilterung, Metadaten und Editormodus ergänzt.
+- Keine Änderung an Zahlungs-/Buchungsstatus, Tarifberechnung, Kontostandslogik oder historischen Abrechnungswerten.
+- Home-Assistant-Laufzeittests bleiben vor Prod in einer realen Installation erforderlich.
+
+## 0.0.2-beta.1 – R0211
+
+### Dashboard
+- Ausgewählter Stromzähler wird lokal im Browser gemerkt und nach erneutem Öffnen der Karte wiederhergestellt.
+- Reihenfolge der ausgewählten Werte ist für Verbrauch und Einspeisung getrennt konfigurierbar: Drag & Drop sowie barrierearme Auf-/Ab-Schaltflächen.
+- Standardwertauswahl für neue Karten bleibt informativ und rückwärtskompatibel; nicht verfügbare Sensorwerte werden weiterhin ausgeblendet.
+- Lange Kachelbezeichnungen umbrechen automatisch, ohne das Kartenlayout zu verbreitern.
+
+### Datenbank und Datenqualität
+- Datenbankstatus zeigt zusätzlich Integritätsprüfung, aktive Stromzähler sowie Zeitpunkt und Größe der letzten erfolgreichen SQLite-Sicherung.
+- Sicherungszeitpunkt wird aus der tatsächlich vorhandenen Backup-Datei ermittelt; es wird kein erfolgreicher Sicherungslauf nur aufgrund einer Datenbankänderung behauptet.
+- Buchungen bleiben sofort zugeordnet/verbucht. Wiederholte Speicherung mit derselben Buchungs-ID ist idempotent; eigenständige Buchungen mit identischem Datum und Betrag bleiben zulässig.
+- Vorhandene Zählerstandsvalidierung und Löschbestätigungen bleiben erhalten; keine Änderung an Abrechnungs- oder Prognoseformeln.
+
+### Qualitätssicherung
+- Regressionstests für Sicherungsstatus, aktive Zähler, Buchungs-ID-Idempotenz, legitime gleichartige Zahlungen, Dashboard-Reihenfolge und Übersetzungsschlüssel ergänzt.
+- Vollständige Testausführung und statische Prüfungen siehe `docs/archive/TEST_REPORT_R0211.md`.
+- Home-Assistant-Laufzeittests sind separat in einer realen HA-Installation durchzuführen.
+
+## 0.0.2-beta.1 – R0210
+
+- Dashboard-Karteneditor um individuelle Wertauswahl erweitert: Werte können als Chips per × entfernt und über die gruppierte Auswahlliste wieder hinzugefügt werden.
+- Auswahl wird kartenbezogen in `visible_values` gespeichert; bestehende Karten ohne diese Option behalten aus Kompatibilitätsgründen zunächst die bisherige Standardauswahl.
+- Zusätzliche verfügbare Werte: Tagesverbrauch/-einspeisung sowie Arbeitspreis/Einspeisevergütung, sofern die jeweiligen Sensoren vorhanden sind.
+- Kartenfilter berücksichtigt den Zählerlebenszyklusstatus; vorbereitete, getauschte und inaktive Zähler werden nicht angeboten.
+- Sensorattribute erhalten den Zählerstatus zur konsistenten Filterung.
+- Tests und Dokumentation zur individuellen Kartenkonfiguration ergänzt.
+
+## 0.0.2-beta.1 – R0209
+
+### Dashboard-Karte
+- Die Übersichtskarte wurde auf eine Stromzählerauswahl am Anfang umgestellt.
+- Bei mehreren Stromzählern kann gezielt ein Stromzähler ausgewählt werden; bei nur einem Stromzähler bleibt das Auswahlfeld sichtbar und ist deaktiviert.
+- Die Auswahl bleibt bei Sensoraktualisierungen erhalten, solange der Stromzähler konfiguriert ist.
+- Verbrauch wird zuerst und Einspeisung getrennt danach dargestellt. Nicht konfigurierte oder nicht verfügbare Werte werden ausgeblendet.
+- Kacheln und Abschnitte wurden neu gegliedert und für schmale Displays auf eine Spalte umgestellt.
+- Die Karte verwendet vorhandene Sensorwerte und führt keine eigenen fachlichen Berechnungen durch.
+- Währungswerte behalten zwei Nachkommastellen; Messwerte berücksichtigen `suggested_display_precision`/`display_precision` und andernfalls die Einheiten-Standardpräzision; die Einheit wird direkt vom HA-Sensor übernommen.
+
+### Qualitätssicherung
+- Regressionstests für Auswahl, Auswahlpersistenz, Richtungsreihenfolge, optionale Einspeisung, Messwertpräzision und mobiles Layout ergänzt.
+- Bestehende Tests der vorherigen Mehrzähler-Dreispaltenansicht auf die neue Auswahlansicht umgestellt.
+- Details und manuelle Prüffälle sind in `docs/archive/TEST_REPORT_R0209.md` dokumentiert.
+
+## 0.0.2-beta.1 – R0208
+
+### Über / Versionsanzeige
+- Die Über-Ansicht zeigt ausschließlich die öffentliche Versionsangabe: „Version: 0.0.2 Beta“ bei Beta bzw. „Version: 0.0.2“ bei Prod.
+- Interne Revisionsnummern (Rxxxx) und separate Stage-Zeilen werden in der Über-Ansicht nicht angezeigt.
+- Deutsche und englische Texte sowie `strings.json` verwenden denselben versionsneutralen Platzhalter.
+
+### Konfiguration und Navigation
+- Beschriftung der Zählerverwaltung auf „Stromzähler“ präzisiert: Dialogtitel, Beschreibung, Auswahlfeld und Aktionstext verwenden die eindeutige Bezeichnung.
+- Deutsche und englische Übersetzungen sowie die zentrale `strings.json` sind synchron.
+- Die vorherigen R0207-Änderungen bleiben enthalten: Entfernen des doppelten Reset-Punkts für Abrechnungen, vereinheitlichte Rücksprungbeschriftungen und die vereinbarten Abrechnungs-/Plausibilitätsregeln.
+
+### Qualitätssicherung
+- Neuer Regressionstest verhindert die Rückkehr der alten Bezeichnung „Zähler – Auswahl“.
+- Der vollständige Regressionstestlauf und die statischen Prüfungen sind im Testprotokoll dokumentiert.
+- Home-Assistant-Laufzeittests sind weiterhin separat in der tatsächlichen HA-Installation durchzuführen.
+
+## 0.0.2-beta.1 – R0207
+
+### Datenverwaltung
+- Die Option „Abrechnungen zurücksetzen“ wurde aus „Einzelne Datenbereiche zurücksetzen“ entfernt. Abrechnungen werden ausschließlich über „Abrechnung“ → „Abrechnung löschen“ gelöscht; damit gibt es keinen doppelten bzw. konkurrierenden Löschweg.
+
+
+### Abrechnung, Monatsabschläge und Plausibilität
+- Monatsabschläge werden gemäß Projektregel ab dem ersten Tag jedes Monats als bezahlt berücksichtigt. Es gibt keine getrennte fachliche Behandlung als vorgesehen, fällig oder erst nach Zahlungsnachweis bezahlt.
+- Ein explizit gespeicherter Monatsabschlag ersetzt den automatischen Monatsbetrag dieses Monats; doppelte Anrechnung wird verhindert.
+- Verbrauchs- und Einspeisungsabschläge werden unabhängig berechnet und von den jeweiligen Abrechnungssalden abgezogen.
+- Die Monatsgruppen in der Karte zeigen dieselben vom Backend berechneten Abschläge wie die Kontostandsberechnung; nicht zugeordnete Buchungen werden gleichermaßen ausgeschlossen.
+- Jeder Monatsbetrag und jede explizite Abschlagsbuchung wird vor der Summierung centgenau gerundet.
+- Kontostände werden zentral mit einheitlicher Cent-Rundung berechnet; Kosten, Grundpreis, Abschläge, Sonderzahlungen, Gutschriften und Korrekturen werden konsistent verrechnet.
+- Die Tarifanzeige zeigt bis zu vier Nachkommastellen, damit der angezeigte effektive Bruttopreis mit dem für die kWh-Kosten verwendeten Wert übereinstimmt.
+- Zurück-Beschriftungen in Datenverwaltung, Monatsabschlag/Buchungen und Abrechnung lauten einheitlich „Zurück zum Hauptmenü“ / „Back to main menu“.
+- Buy-Me-a-Coffee bleibt der letzte README-Abschnitt; GitHub und HACS/Marketplace verwenden dieselbe README. Logo- und Icon-Brand-Dateien bleiben im Projektarchiv enthalten.
+- Regressionstests um Plausibilitätsfälle für Verbrauch, Einspeisung, Zahlungen, Korrekturen, Monatswechsel, Tarifänderungen und Cent-genaue Ergebnisse erweitert.
+
+### Noch in Home Assistant zu prüfen
+- Vollständige Laufzeit- und Frontendprüfung in einer realen HA-Installation mit produktiven Zählern und Verträgen.
+- Öffentliche Home-Assistant-Logo-/Icon-Anzeige nach Einreichung der Brand-Dateien im offiziellen Brands-Verzeichnis.
+
+## 0.0.2-beta.1 – R0205
+
+### Vertrags-, Zahlungs- und Sicherheitskorrekturen
+- Vertragsverwaltung behält die bereits vorhandenen getrennten Verbrauchs-/Einspeisekonditionen sowie Vertragsbeginn/-ende; die bestehenden zeitbezogenen Felder bleiben erhalten.
+- Zählerbezogene Kontostandssensoren stellen weiterhin die zentral berechneten Kosten-/Erlöspositionen und Buchungsauswirkungen als Attribute für die Karte bereit.
+- Monatsabschläge werden nicht mehr automatisch als bezahlt verbucht. Nur nachgewiesene/erfasste Zahlungen reduzieren den Kontostand; erwartete Abschläge bleiben separat sichtbar.
+- Abrechnungs-Snapshot-Datenbankzugriffe in den OptionsFlow-Schritten werden in den Executor ausgelagert.
+- HACS-Beta-Dateiname auf den stabilen, revisionsfreien Namen `Integration-VerbrauchsMonitor-0.0.2-Beta.zip` korrigiert; Release-Workflow erzeugt für Beta und Prod die jeweils vereinbarten stabilen Assetnamen.
+- Home-Assistant-Brand-Assets `icon.png` und `logo.png` aus dem bestehenden Projektlogo ergänzt.
+- Rückkehrbeschriftung im Menü „Abrechnung“ auf „Zurück zum Hauptmenü“ vereinheitlicht (englisch: „Back to main menu“).
+
+### Noch gemeinsam in Home Assistant zu prüfen
+- Darstellung der aktuellen Abrechnung in jeder Zählerkarte mit mehreren Verträgen und unterschiedlichen Laufzeiten.
+- Monatsabschlagsübersichten und Änderungen je Vertrag, getrennt nach Verbrauch und Einspeisung.
+- Historisierung von Tarifänderungen über Vertragswechsel hinweg und Mehrfach-Zählerwechsel.
+- Tatsächliche Logo-/Icon-Anzeige: Die Brand-Dateien sind vorbereitet; die öffentliche Anzeige in HA hängt zusätzlich von der Übernahme in das Home Assistant Brands-Verzeichnis ab.
+
+## 0.0.2-beta.1 – R0204
+
+### Navigation und Konfigurationsmenü
+- Hauptmenü in „VerbrauchsMonitor - Konfiguration“ umbenannt und gemäß Vorgabe neu sortiert: Vertragsdaten, Zähler, Zählertausch, Monatsabschlag und Buchungen, Abrechnung, Prognose & Zuverlässigkeit, Datenverwaltung, Über.
+- Zählerverwaltung auf getrennte Schritte umgestellt: zuerst ausschließlich Aktion, danach bei Bearbeiten/Löschen die Auswahl eines aktiven Zählers.
+- Zählerlöschung erhält eine eigene Bestätigungsseite; die Auswahl wird vor der Ausführung erneut auf aktiven Status geprüft.
+- Deutsche und englische Übersetzungen für die neuen Schritte ergänzt.
+
+## 0.0.2-beta.1 – R0203
+
+### Zählerverwaltung, Zählertausch und Prognose-Entitäten
+- Versionsanzeige im Dialog „Über“ zeigt nutzerfreundlich „0.0.2 – Beta“; interne HACS-/Manifest-Version bleibt `0.0.2-beta.1`.
+- Zählerverwaltung zeigt die Aktion nur im ersten Schritt; der Folgeschritt enthält ausschließlich die passende Zählerauswahl.
+- Bei „Zähler bearbeiten“ werden ausschließlich aktive Zähler angeboten.
+- Aktive Zähler können nicht nachträglich als Austauschzähler markiert werden; Austauschvorbereitung und Endzählerstände sind aus der Bearbeitung aktiver Zähler entfernt.
+- Ein vorbereiteter Austauschzähler muss einem aktiven Vorgängerzähler zugeordnet werden. Die Auswahl des späteren Tauschs wird auf diesen Vorgänger begrenzt.
+- Optionale Umgebungsentitäten der Prognose werden anhand Messgröße, Einheit, Verfügbarkeit und grundlegender Plausibilität gefiltert.
+- Deutsche und englische Übersetzungen sowie Projektdokumentation aktualisiert.
+
+## 0.0.2-beta.1 – R0202
+
+### Erste Abrechnungshistorie und Verwaltungsnavigation
+- Abrechnungsmenü um „Abrechnung löschen“ mit Bestandsprüfung, Mehrfachauswahl und ausdrücklicher Bestätigung ergänzt.
+- Abrechnungserstellung speichert einen unveränderlichen Snapshot der ausgewählten Vertrags-, Zähler-, Tarif- und zugeordneten Buchungsquelldaten für einen angegebenen Zeitraum.
+- Gespeicherte Snapshots können ausgewählt und eingesehen werden; Löschen betrifft ausschließlich ausdrücklich ausgewählte Snapshots.
+- Deutsche und englische Optionen-Übersetzungen ergänzt.
+- Hinweis: Diese erste Ausbaustufe archiviert Quelldaten. Eine vollständige fachliche Kosten-/Erlösberechnung und ein druckfertiges Abrechnungsdokument sind noch Gegenstand der gemeinsamen Praxistests und Folgearbeiten.
+
+## 0.0.2-beta.1 – R0200
+
+### Statische Codeprüfung und Fehlerbehandlung
+- Die drei still abgefangenen Recorder-/Statistik-Ausnahmen in `sensor.py` wurden fachlich geprüft. Da Recorder und Langzeitstatistiken optionale Quellen sind und definierte Fallbacks folgen, bleiben diese Ausnahmen bewusst still; die Stellen sind mit `noqa: S110` und einer Begründung dokumentiert.
+- Breite Ausnahmebehandlungen mit fachlichem Fallback oder Fehlerprotokollierung wurden beibehalten, damit optionale Recorder-Funktionen und Flow-Grenzen weiterhin robust bleiben.
+- Quellcode wurde ohne Ruff anhand von Python-AST-Prüfungen, Kompilierung und gezielten manuellen Prüfungen untersucht.
+- Für zukünftige Projektprüfungen wird Ruff nicht als verpflichtender Prüfschritt verwendet.
+
+## 0.0.2-beta.1 – R0199
+
+### Release- und Repository-Korrekturen
+- HACS-Release-ZIP wird aus dem Integrationsordner erstellt; `manifest.json` liegt direkt im ZIP-Root.
+- Beta-Tag-Erkennung ist auf `*-beta.*` erweitert; GitHub-Releases werden als Pre-Releases markiert.
+- Release-Asset, `hacs.json` und verbindliches Dateinamensschema sind auf `Integration-VerbrauchsMonitor-0.0.2-Beta-R0198.zip` abgestimmt.
+- `issue_tracker` wurde im Integrationsmanifest ergänzt.
+- Testquellen verbleiben im regulären `tests/`-Ordner; Testprotokolle wurden nach `docs/archive/` verschoben.
+- Veraltete lose Testprotokolle entfernt und `*.log` in `.gitignore` aufgenommen.
+- Dokumentation zum privaten Datenbankexport gegen die implementierten Speicher- und Zugriffspfade abgeglichen.
+- README auf einen einzigen aktuellen Entwicklungsstand reduziert; die chronologische Revisionshistorie wird ausschließlich im Changelog gepflegt.
+- Dokumentationsindex ergänzt und Installationsanleitung auf den aktuellen Beta-Stand sowie die Manifest-Mindestversion gebracht.
+- Release-/HACS-Dateiname auf `Integration-VerbrauchsMonitor-0.0.2-Beta-R0199.zip` aktualisiert.
+
+## 0.0.2-beta.1 – R0197
+
+### Periodenstart und Rücksetzzeitpunkt
+- Tages-, Wochen-, Monats- und Jahresverbrauch sowie Einspeisung stellen `period_start`, `last_reset` und `period_type` als Entity-Attribute bereit.
+- Beginn und manuelle Rücksetzung werden dauerhaft im jeweiligen Home-Assistant-Store gespeichert und nach Neustarts wiederhergestellt.
+- Reguläre Kalenderwechsel setzen den Periodenbeginn auf den tatsächlichen erkannten Wechselzeitpunkt; manuelle Rücksetzungen verwenden den exakten Ausführungszeitpunkt.
+- Die Regressionstestsuite wurde bereinigt: veraltete, bereits ersetzte Skip-Tests wurden entfernt; die zugrunde liegenden aktuellen Tests bleiben erhalten.
+- README-Unterstützungsbereich verwendet Markdown und Buy-Me-a-Coffee-Link, damit er in GitHub und Home Assistant Marketplace angezeigt werden kann.
+
+## 0.0.2-beta.1 – R0196
+
+### Zählertausch und Navigation
+- Austauschzähler werden bei der Vorbereitung ohne Messwert-Entitäten und ohne Zählerstände gespeichert; Messrichtung, Vertragsreferenzen und Einspeise-Himmelsrichtungen bleiben als Stammdaten erhalten.
+- Die tatsächliche Inbetriebnahme ordnet neue Messwert-Entitäten und Anfangszählerstände erst im Menü „Zählertausch“ zu.
+- Der alte Zähler bleibt bis zur abschließenden Bestätigung aktiv; die Aktivierung des neuen logischen Messquellen-Satzes und die Deaktivierung/Archivierung des bisherigen physischen Abschnitts erfolgen gemeinsam.
+- Vorbereitete Zähler können in der Zählerbearbeitung nicht versehentlich mit Live-Entitäten ausgestattet werden.
+- Navigation und Rücksprungziele wurden überprüft und Regressionstests ergänzt.
+
+## 0.0.2-beta.1 – R0195
+
+- Vereinheitlicht die Rücksprungnavigation der Verwaltungs-Untermenüs.
+- Ergänzt „Zurück zur Verwaltung“ in den Menüs Abrechnung, Monatsabschlag/Buchungen und Datenverwaltung.
+- Ergänzt „Zurück zur Datenverwaltung“ im Recorder-Entitäten-Menü.
+- Nach Bestätigung der Abrechnungsansichten und Recorder-Entitäten wird in das jeweilige Ursprungsmenü zurückgeführt, nicht unerwartet in ein anderes Menü.
+- Deutsche und englische Menütexte sowie Regressionstests synchronisiert.
+- Mindestversion Home Assistant: 2026.11.0.
+
+### R0195 – Qualitätssicherung
+- 697 Regressionstests bestanden, 19 übersprungen.
+- Python-Kompilierung erfolgreich.
+- JSON-Validität und Übersetzungs-Key-Parität geprüft.
+- Kein vollständiger Home-Assistant-Core-/Browser-Laufzeittest durchgeführt.
+
+## 0.0.2-beta.1 – R0194
+
+- Verschiebt „Diesen Zähler für einen Zählertausch vorbereiten“ in den ersten Wizard-Schritt direkt unter die Messrichtungs-Auswahl.
+- Übernimmt die Zählertausch-Auswahl über alle Wizard-Schritte; Endzählerstände werden nur bei aktivierter Vorbereitung abgefragt. Die Checkbox wurde aus dem späteren Zählerformular entfernt.
+- Entfernt die wiederholte Vertragsauswahl und die Checkbox „Keinen Verbrauchs-/Einspeisevertrag einrichten“ aus den Vertragsformularen. Vorhandene Verträge werden weiterhin im vorgeschalteten, messrichtungsabhängigen Vertragsauswahl-Schritt gewählt.
+- Stellt sicher, dass ausgewählte Bestandsverträge im Vertragsformular mit ihren gespeicherten Werten vorbelegt und anschließend unverändert per ID wiederverwendet werden.
+- Mindestversion Home Assistant: 2026.11.0.
+
+### R0194 – Qualitätssicherung
+- 693 Regressionstests bestanden, 19 übersprungen.
+- Python-Kompilierung, JSON-Validität, Übersetzungs-Key-Parität, `strings.json`-Fallback und JavaScript-Syntax geprüft.
+- Isolierte Flow-Tests für alle Messrichtungsvarianten, vorhandene Verträge, keine Vertragsduplikate und Zählertausch-Vorbereitung.
+- Kein vollständiger HA-Core-/Browser-Laufzeittest in der Build-Umgebung.
+- Die gewünschte universelle Footer-Button-Leiste ist mit nativen OptionsFlow-Formularen nicht über eine unterstützte API realisierbar; die Einschränkung ist in `docs/NAVIGATION_COMPATIBILITY.md` dokumentiert.
+
+## 0.0.2-beta.1 – R0193
+
+- Ergänzt die Eingabeart Netto/Brutto je Geldbetrag im Zähler-Wizard: Grundpreis, Arbeitspreis bzw. Einspeisevergütung und Monatsabschlag bzw. Einspeisezahlung.
+- Wandelt Bruttoeingaben anhand des Vertrags-MwSt.-Satzes mit `Decimal` in kanonische Nettowerte um; Rundung erst auf 12 Nachkommastellen. 0 % MwSt. bleibt unverändert.
+- Speichert die jeweilige Eingabeart am Vertrag und zeigt Bestandswerte beim erneuten Öffnen in der gespeicherten Eingabeart.
+- Verbrauchs- und Einspeisevertrag werden bei Messrichtung „Verbrauch und Einspeisung“ nacheinander in getrennten Schritten bearbeitet.
+- Ergänzt die Rückkehraktion „Zurück zur Datenverwaltung“ in der Datenbank-Menünavigation.
+- Mindestversion Home Assistant bleibt 2026.11.0.
+
+### R0193 – Qualitätssicherung
+- 683 Regressionstests bestanden, 19 übersprungen.
+- Python-Syntax/Kompilierung, JSON-Validität, Übersetzungs-Key-Abgleich und JavaScript-Syntax geprüft.
+- Isolierte OptionsFlow-Tests für Netto-/Brutto-Umrechnung bei 19 % und 0 % MwSt., beide Messrichtungen und sequenzielle Vertragsabfrage.
+- Kein vollständiger Home-Assistant-Core-/Browser-Laufzeittest in dieser Build-Umgebung.
+
+## 0.0.2-beta.1 – R0192
+
+- Der erste Schritt des Zähler-Wizards fragt nur noch die Messrichtung ab.
+- Ein separater Folgeschritt zeigt ausschließlich die gewählte Messrichtung und die dazugehörigen Vertragsauswahlen. Die drei Messrichtungsoptionen werden nicht erneut angezeigt.
+- „Nur Verbrauch“ zeigt nur Verbrauchsverträge, „Nur Einspeisung“ nur Einspeiseverträge und „Verbrauch und Einspeisung“ beide Vertragsarten.
+- Fehlende benötigte Verträge werden mit einem verständlichen Hinweis gemeldet; unpassende Vertrags-IDs werden abgewiesen.
+- Mindestversion von Home Assistant in HACS-Metadaten und README auf 2026.11.0 vereinheitlicht.
+
+### R0192 – Qualitätssicherung
+- Regressionstests für die erste und zweite Wizard-Seite, alle drei Messrichtungsvarianten, fehlende Verträge und das Zurückweisen einer Vertrags-ID der nicht ausgewählten Richtung.
+
+## 0.0.2-beta.1 – R0191
+
+- Behebt den von Home Assistant gemeldeten Setup-Fehler: `ServiceRegistry.async_register()` akzeptiert kein Argument `admin_only`.
+- Registriert `database_status`, `database_optimize`, `database_export`, `database_import`, `set_billing_baseline` und `update_contract` über eine gemeinsame Admin-Berechtigungsprüfung.
+- Die Prüfung verwendet den Benutzer aus `call.context.user_id`; unbekannte Benutzer und Nicht-Administratoren werden abgewiesen. Interne Aufrufe ohne Benutzer-ID bleiben – wie bei Home Assistants Admin-Service-Helper – zulässig.
+- Antwortmodi `ONLY` und `OPTIONAL` sowie die vorhandenen Service-Schemas bleiben erhalten.
+
+### R0191 – Qualitätssicherung
+- 670 Regressionstests bestanden, 19 vorhandene Tests übersprungen.
+- Python-Kompilierung, JSON-Validität, Übersetzungs-Key-Parität, JavaScript-Syntax und ZIP-Integrität geprüft.
+- Ein vollständiger Home-Assistant-Core-Laufzeittest ist in dieser Build-Umgebung nicht verfügbar; die Service-Berechtigungslogik wurde isoliert mit Laufzeitstubs getestet.
+
+## 0.0.2-beta.1 – R0191
+
+- Behebt den von Home Assistant gemeldeten Setup-Fehler: `ServiceRegistry.async_register()` akzeptiert kein Argument `admin_only`.
+- Registriert `database_status`, `database_optimize`, `database_export`, `database_import`, `set_billing_baseline` und `update_contract` über eine gemeinsame Admin-Berechtigungsprüfung.
+- Die Prüfung verwendet den Benutzer aus `call.context.user_id`; unbekannte Benutzer und Nicht-Administratoren werden abgewiesen. Interne Aufrufe ohne Benutzer-ID bleiben – wie bei Home Assistants Admin-Service-Helper – zulässig.
+- Antwortmodi `ONLY` und `OPTIONAL` sowie die vorhandenen Service-Schemas bleiben erhalten.
+
+### R0191 – Qualitätssicherung
+- 670 Regressionstests bestanden, 19 vorhandene Tests übersprungen.
+- Python-Kompilierung, JSON-Validität, Übersetzungs-Key-Parität, JavaScript-Syntax und ZIP-Integrität geprüft.
+- Ein vollständiger Home-Assistant-Core-Laufzeittest ist in dieser Build-Umgebung nicht verfügbar; die Service-Berechtigungslogik wurde isoliert mit Laufzeitstubs getestet.
+
+## 0.0.2-beta.1 – R0190
+
+- Behebt den Startfehler unter Home Assistant 2026.11.1: Der Datenbank-Export-Endpunkt importiert `KEY_HASS_USER` nicht mehr aus dem nicht mehr vorhandenen Modul `homeassistant.auth.const`.
+- Die authentifizierte HTTP-View verwendet den von Home Assistant dokumentierten Request-Eintrag `request["hass_user"]` und prüft weiterhin explizit `user.is_admin`. `requires_auth = True` bleibt aktiv.
+- Ergänzt einen Regressionstest, der den inkompatiblen Import ausschließt und die Admin-Prüfung sowie den aktuellen Request-Zugriff absichert.
+
+### R0190 – Qualitätssicherung
+- Python-/Import-Syntax, Regressionstests, JSON-Dateien, Übersetzungs-Key-Parität, JavaScript-Syntax und ZIP-Integrität geprüft.
+- Der konkrete Importfehler aus dem Nutzerprotokoll wird durch den entfernten Import behoben. Ein vollständiger Home-Assistant-2026.11.1-Laufzeittest kann in dieser Build-Umgebung weiterhin nicht ausgeführt werden.
+
+## 0.0.2-beta.1 – R0189
+
+- Sicherheitskorrektur: Datenbankexporte werden nicht mehr unter `www` abgelegt. Die bekannte alte Exportdatei wird beim Start gezielt aus dem öffentlichen Ordner entfernt. Sie liegen unter `config/verbrauchsmonitor/export/`; der Exportdownload erfolgt über eine authentifizierte und zusätzlich auf Administratoren beschränkte HTTP-View. Importdateien werden ausschließlich aus diesem privaten Verzeichnis gelesen; Pfad-Traversal bleibt gesperrt.
+- Fehlerkorrektur: `Decimal` wird in `sensor.py` global importiert. Die Prognose-Fallbacks bei nicht berechenbarem Zählerwechsel-Delta lösen dadurch keinen `NameError` mehr aus.
+- Berechtigungen: Datenbank-, Vertrags- und Abrechnungsbasis-Services sind Administratoren vorbehalten. Services besitzen Eingabeschemata; `update_contract` ist in `services.yaml` dokumentiert.
+- Datenbank: Snapshot-Schreiboperationen und die zugehörigen Lese-/Änderungs-/Schreibabläufe werden über einen prozessweiten reentrant lock serialisiert.
+- Config Entry und Metadaten: Single-Instance-Kennzeichnung ergänzt; `iot_class` auf `calculated` korrigiert; Manifest-Schlüssel sortiert. `pyproject.toml` und README-Badge auf den 0.0.2-Beta-Zweig angeglichen.
+- Qualitätssicherung: Tests liegen als normales `tests/`-Verzeichnis vor; CI-Prüfungen für Regressionstests, Ruff-Korrektheitsregeln, HACS und hassfest ergänzt. `.gitignore` schützt SQLite-Dateien und `.storage/`. Screenshot-Dateinamen sind ASCII-kompatibel; Banner komprimiert. Historische Testberichte sind archiviert.
+- Neue Regressionen: vier Zähler mit vier separaten Verträgen, getrennte Buchungen/Abschläge, Datenbankexport außerhalb von `www` und Schutz gegen Import-Pfad-Traversal.
+
+### R0189 – Prüfstatus
+- 666 Tests bestanden, 19 Tests übersprungen (vorhandene testbedingte Skip-Markierungen).
+- Python-Kompilierung, JSON-Validität, Übersetzungs-Key-Parität, JavaScript-Syntax und ZIP-Integrität geprüft.
+- Ruff, hassfest und ein echter Home-Assistant-Laufzeittest konnten in der Build-Umgebung nicht ausgeführt werden. Dafür ist eine CI-Konfiguration hinterlegt; die CI-Ergebnisse liegen erst nach Ausführung auf GitHub vor.
+
+## 0.0.2 Beta – R0188
+
+- Entfernt den doppelten Menüpunkt „Neuen Zähler hinzufügen“ aus der obersten VerbrauchsMonitor-Verwaltung. Der Wizard wird ausschließlich über „Zähler“ → „Neuen Zähler anlegen“ gestartet.
+- Der Zähler-Wizard zeigt nach Auswahl der Messrichtungen vorhandene Verbrauchs- und Einspeiseverträge bereits auf der ersten Wizard-Seite an, jeweils mit Vertragsname, Anbieter und Vertragsnummer.
+- Fehlt für eine benötigte Messrichtung ein Vertrag, wird der Vorgang mit einem eindeutigen Hinweis blockiert: Der Vertrag muss zuerst unter „Vertragsdaten“ angelegt werden.
+- Die Auswahl eines bestehenden Vertrags führt direkt in das entsprechende Vertragsformular und übernimmt dessen gespeicherte Identität, Abrechnungsdauer, Steuersatz, Grundpreis, richtungsbezogenen Preis, Abschlag und vorhandene Datumswerte als Feldvorgaben.
+- Bestehende Verträge werden anhand ihrer ID wiederverwendet; es werden keine Vertragsduplikate angelegt und keine Bestandswerte durch den Wizard geändert.
+- Regressionstests für die Vertragsauswahl am Wizard-Anfang, fehlende Verträge, Datenübernahme, Vertragswiederverwendung und den einzigen Einstiegspunkt über die Zählerverwaltung ergänzt.
+
+## 0.0.2 Beta – R0187
+
+- Optimiert den bestehenden Options-Wizard für die Wiederverwendung vorhandener Verträge: Das Feld „Vorhandenen Vertrag verwenden“ steht im Verbrauchs- und Einspeisevertrag jetzt an erster Stelle.
+- Nach Auswahl eines Bestandsvertrags und Betätigung von „Weiter“ wird das Formular erneut mit dessen gespeicherten Vertragsdaten vorbelegt (Name, Anbieter, Vertragsnummer, Vertragsbeginn, Abrechnungsbeginn/-dauer, Mehrwertsteuer, Grundpreis, richtungsbezogener Arbeitspreis bzw. Einspeisevergütung und Abschlag). Der bestehende Vertrag wird unverändert referenziert und nicht dupliziert oder stillschweigend geändert. Wenn HA den unveränderten optionalen Selector beim zweiten Submit auslässt, wird die vorgemerkte Vertrags-ID weiterverwendet.
+- Die Checkbox „Als Zählertausch vorbereiten“ wurde an den Anfang des Zählerformulars verschoben und ist damit vor den übrigen Zählerfeldern sichtbar. Die alten Zählerdaten werden weiterhin erst im separaten Zählertausch ausgewählt.
+- DE/EN-Beschreibungen und Regressionstests für die Formularreihenfolge, beide Vertragsrichtungen, vollständige Datenvorbelegung und alle drei Zählerarten aktualisiert.
+
+### R0187 – Qualitätssicherung
+- 672 Regressionstests bestanden.
+- Python-Syntax, JavaScript-Syntax, JSON-Validität, Übersetzungs-Key-Parität und Übereinstimmung von `strings.json` mit der deutschen Fallback-Datei geprüft.
+- Die OptionsFlow-Methoden und Formularschemas wurden mit isolierten Home-Assistant-API-Stubs ausgeführt. Ein echter Home-Assistant-Core-/Frontend-Laufzeittest ist in dieser Build-Umgebung nicht verfügbar und wird nicht als bestanden ausgewiesen.
+
+## 0.0.2 Beta – R0185
+
+- Behebt den im Home-Assistant-Protokoll nachgewiesenen Fehler beim Öffnen des Verbrauchsvertrags-Formulars: Die NumberSelector-Konfiguration erlaubte kein numerisches `step` kleiner als `0.001`. Der bisherige Wert `0.000001` führte deshalb beim Erzeugen des Formulars zu `probatio.error.MultipleInvalid: not a valid value at 'step'`.
+- Erster Korrekturversuch: Der zentrale `_num`-Helper wandelte Schrittweiten unter `0.001` in `step="any"` um. Dieser Ansatz bestand die damaligen Stub-Tests, wurde aber durch den anschließenden Laufzeittest des Nutzers in Home Assistant 2026.11.1 widerlegt: Die installierte Selector-/Probatio-Version lehnt auch `step="any"` ab.
+- Die sechsstellige Tarifgenauigkeit blieb serverseitig erhalten. Die tatsächlich HA-kompatible Korrektur ist in R0186 dokumentiert: Tarifwerte werden nicht mehr mit einem NumberSelector erfasst.
+
+### R0185 – Qualitätssicherung
+- 661 Regressionstests bestanden. Die damalige Prüfung verwendete jedoch einen nachgebildeten Selector-Vertrag und hat die konkrete Schema-Validierung der Zielinstallation nicht erfasst.
+- Der Nutzer-Laufzeittest zeigte anschließend `probatio.error.MultipleInvalid: not a valid value at 'step'`. Die damalige R0185-Freigabe war daher nicht ausreichend abgesichert; die Korrektur erfolgte in R0186.
+
+## 0.0.2 Beta – R0184
+
+- Behebt den in Home Assistant 2026.11.1 beobachteten Startfehler des bestehenden Zähler-Wizards: `ConfigEntry.options` kann als unveränderliches `mappingproxy` bereitgestellt werden. Die OptionsFlow-Prüfung akzeptiert jetzt das Mapping-Protokoll (`collections.abc.Mapping`) statt ausschließlich konkrete `dict`-Objekte.
+- Erstellt für den Wizard unmittelbar eine eigene veränderbare Kopie der Optionen. Die unveränderlichen Originaloptionen und darin enthaltene Bestandsdatensätze werden beim Öffnen nicht verändert; bestehende Werte werden weiterhin erst beim abschließenden „Fertigstellen“ gespeichert.
+- Ergänzt gezielte Regressionstests mit dem echten Python-Typ `types.MappingProxyType`, einschließlich leerer und befüllter Optionen sowie aller drei Messrichtungs-Auswahlen. Nicht-Mapping-Werte werden weiterhin kontrolliert abgewiesen.
+- Aktualisiert die zentralen Release-Metadaten, die Kartenrevision, README und Regressionserwartungen auf R0184.
+
+### R0184 – Qualitätssicherung
+- 656 Regressionstests bestanden. Darin enthalten sind Tests der MappingProxyType-Kompatibilität, der drei Messrichtungs-Einstiege, der unveränderten Bestandsoptionen und der bisherigen Wizard-/Preis-/Reset-Regressionen.
+- Python-Dateien kompiliert; JSON-Dateien und Übersetzungsdateien validiert; JavaScript-Syntax und ZIP-Struktur geprüft.
+- Die konkrete MappingProxyType-Ursache ist mit dem Standardbibliothekstyp reproduziert und abgedeckt. Ein vollständiger Home-Assistant-Core-/Frontend-Laufzeittest bleibt mangels installierter HA-Core-Umgebung offen und wird nicht als bestanden ausgewiesen.
+
+## 0.0.2 Beta – R0183
+
+- Härtet den dauerhaft verfügbaren Wizard für bestehende Installationen: Der Wechsel von der Messrichtungs-Auswahl zum Vertragspartner-Formular liefert das Formular jetzt direkt zurück, statt einen weiteren Flow-Schritt innerhalb des laufenden Schritts aufzurufen.
+- Das Vertragspartner-Feld verwendet einen nativen Voluptuous-Texttyp (`str`), der von Home Assistant ohne zusätzliche Selector-Konvertierung in ein Frontend-Formular umgesetzt wird. Die fachliche Validierung bleibt serverseitig: mindestens ein Zeichen, ausschließlich Unicode-Buchstaben und Ziffern.
+- Die Options-Flow-Bestandsdaten werden vor der Verarbeitung explizit auf eine Mapping-Struktur geprüft. Fehler werden mit Traceback protokolliert; bestehende Optionen bleiben bis „Fertigstellen“ unverändert.
+- Die Bruttopreis-Entitäten geben den Bruttopreis in `ct/kWh` aus, passend zur Darstellung der Abrechnungskarte. Die volle Genauigkeit bleibt im Sensorwert und in `gross_price_ct_kwh` erhalten; die Anzeige schlägt zwei Nachkommastellen vor. Der entsprechende Wert in HA-Währung pro kWh bleibt zusätzlich als Attribut `gross_price_currency_kwh` verfügbar.
+- Die Abrechnungskarte verwendet die richtungsbezogenen Bruttopreis-Entitäten als kanonische Preisquelle. Eine zweite Mehrwertsteuerberechnung im Frontend für Arbeitspreis/Einspeisevergütung entfällt; der Kartenpreis und der Sensorwert stammen damit aus derselben Backend-Berechnung.
+- Bruttopreis-Sensoren tragen jetzt die Zähler-Metadaten und Rollenkennungen, damit sie eindeutig dem richtigen physischen/logischen Zähler und der Messrichtung zugeordnet werden.
+
+### R0183 – Qualitätssicherung
+- 648 Regressionstests bestanden, einschließlich der drei Messrichtungs-Auswahlen, Vertragspartner-Wiederverwendung und Eingabevalidierung, nativer Formularfeldtypen, Zähler-/Zählertausch-Formularen und Bruttopreis-/Kartenkonsistenz.
+- Python-Syntax/Kompilierung, JavaScript-Syntax, JSON-Dateien, Übersetzungsstruktur, HACS-Konfiguration und ZIP-Inhalt geprüft.
+- Home Assistant Core 2026.11.1 ist in der Build-Umgebung nicht installiert. Ein echter HA-Frontend-/OptionsFlow-Laufzeittest konnte daher nicht ausgeführt werden und wird ausdrücklich nicht als bestanden ausgewiesen.
+
+## 0.0.2 Beta – R0182
+
+- Behebt die Ursache des weiterhin angezeigten „Unknown error occurred“ beim Öffnen des Vertragspartner-Schritts im Einrichtungsassistenten: Das Formularschema enthielt eine benutzerdefinierte Python-Validierungsfunktion als Feldvalidator. Diese Funktion kann Home Assistant nicht in ein Frontend-Selector-Schema umwandeln.
+- Ersetzt den nicht serialisierbaren Callable-Schemawert durch einen nativen Home-Assistant-TextSelector. Die verbindliche Validierung (mindestens ein Zeichen, ausschließlich Unicode-Buchstaben und Ziffern) bleibt serverseitig im Schritt-Handler erhalten.
+- Ergänzt Regressionstests, die ausdrücklich prüfen, dass der Vertragspartner-Schritt nur native HA-Selectoren verwendet und nach jeder der drei Messrichtungs-Auswahlen als Formular gerendert werden kann.
+- Bestehende Optionen, Verträge, Zähler und Historien bleiben bis „Fertigstellen“ unverändert. Kein Config-Entry-Neuanlegen und keine Neuinstallation erforderlich.
+
+### R0182 – Qualitätssicherung
+- 643 Regressionstests bestanden; zuvor vorhandene, inzwischen veraltete Assertions wurden auf den aktuellen Optionsflow und Revisionsstand aktualisiert.
+- Python-Kompilierung, JavaScript-Syntax, JSON-Validität und Übersetzungsstruktur geprüft.
+- Die neue Regression deckt die konkrete Schema-Serialisierungsursache ab. Ein vollständiger Home-Assistant-Core-/Frontend-Laufzeittest bleibt mangels installierter HA-Core-Umgebung offen und wird nicht als bestanden ausgewiesen.
+
+## 0.0.2 Beta – R0181
+
+- Korrigiert den Start des dauerhaft verfügbaren Zähler-Wizards in bestehenden Installationen: Die Messrichtungs-Auswahl wird defensiv aus den von Home Assistant gelieferten Selector-Payloads gelesen (Skalar, Ein-Element-Liste und Options-Mapping); ein nicht mitgesendeter unveränderter Standardwert wird als die im Formular sichtbare Standardauswahl „Verbrauch und Einspeisung“ behandelt.
+- Macht die Formularerstellung für den Vertragspartner-Schritt unabhängig von dynamisch erzeugten Bestands-Selectoren. Bestehende Vertragspartner werden anhand des normalisierten Namens wiederverwendet; dadurch blockieren unvollständige Legacy-IDs den Einstieg in den Wizard nicht.
+- Ergänzt einen sicheren deutschen Sprach-Fallback, wenn die HA-Sprachinformation beim Formularaufbau nicht verfügbar ist.
+- Erweitert die Regressionstests um alle drei vollständigen Messrichtungsabläufe mit neu angelegten Verträgen und Zählern, bidirektionale und getrennte Zähler, Zählertausch-Vorbereitung sowie unterschiedliche Selector-Payload-Formen.
+- Bestehende Config-Entry-Daten werden weiterhin nur als Arbeitskopie verwendet; gespeichert wird erst nach „Fertigstellen“. Ein Update erfordert keine Neuinstallation.
+
+### R0181 – Qualitätssicherung
+- 643 Regressionstests bestanden.
+- Python-Kompilierung, JavaScript-Syntax, JSON-Validität, Übersetzungsstruktur, HACS-Konfiguration und ZIP-Inhalt geprüft.
+- Kein echter Home-Assistant-Core-/Frontend-Laufzeittest in HA 2026.11.1 möglich, da Home Assistant in der Build-Umgebung nicht installiert ist und keine Netzwerkverbindung zur Installation verfügbar war. Dieser Test bleibt ausdrücklich offen.
+
+## 0.0.2 Beta – R0179
+
+- Behebt einen Fehler im dauerhaft verfügbaren Einrichtungsassistenten bestehender Installationen: Legacy-Vertragspartner ohne interne ID werden beim Wiederverwenden in der Flow-Arbeitskopie repariert, ohne die gespeicherte Konfiguration vor „Fertigstellen“ zu verändern.
+- Verhindert ungültige Home-Assistant-Auswahlelemente mit leerer Optionsliste. Vorhandene Vertragspartner und Verträge werden nur dann als Dropdown angeboten, wenn mindestens eine gültige ID vorhanden ist.
+- Behandelt beschädigte oder ältere Bestandsdatensätze defensiv (Listen-/Dictionary-Form, fehlende IDs und unerwartete Richtungswerte), ohne vorhandene Datensätze beim Öffnen des Wizards zu verändern.
+- Führt Legacy-Vertragspartner ohne ID beim Fertigstellen anhand des Namens in den vorhandenen Datensatz zurück, statt einen doppelten Vertragspartner anzulegen.
+- Ergänzt Fehlerbehandlung beim Laden der bestehenden Konfiguration sowie lokalisierte, konkrete Fehlermeldungen anstelle einer unbestimmten Fehlersituation.
+- Korrigiert die Zuordnung des Anbieternamens zum tatsächlich ausgewählten Vertragspartner.
+- Ergänzt ausgeführte Options-Flow-Regressionstests für bestehende Installationen, alle Messrichtungsrouten, Legacy-Datensätze, Vertragsüberspringen, kombinierte Messrichtungen, ungültige Eingaben und Speicherung erst bei „Fertigstellen“.
+
+## 0.0.2 Beta – R0178
+
+- Ergänzt eigenständige Bruttopreis-Sensoren je Zähler und Messrichtung: Verbrauchs-Arbeitspreis und Einspeisevergütung. Die jeweilige Preisquelle ist der richtungsbezogene Vertrag (`consumption_contract_id` bzw. `feed_in_contract_id`), mit Rückfall auf die bisherige `contract_id` für Bestandsinstallationen.
+- Bruttopreise werden aus Nettopreis und konfigurierter Mehrwertsteuer einschließlich 0 % berechnet und als Wert in der Home-Assistant-konfigurierten Währung pro kWh ausgegeben. Der präzise Bruttopreis in ct/kWh wird zusätzlich als Attribut bereitgestellt. Ohne gültigen Einspeisepreis wird keine Einspeisepreis-Entität angelegt.
+- Ergänzt eine dauerhaft gespeicherte Rücksetzungshistorie. Jeder Reset protokolliert Zeitpunkt, Zähler, Messrichtung, gemeinsamen Referenzzählerstand, vorherige Perioden-Stores und Abschluss-/Rollback-Status. Die Historie ist über die Datenverwaltung einsehbar.
+- Der Reset bleibt pro Zähler und Messrichtung gebündelt: Tag, Woche, Monat und Jahr erhalten dieselbe aktuelle Referenz und starten gemeinsam bei 0. Vorbereitete und bereits getauschte physische Zähler sind von der Auswahl ausgeschlossen.
+- Bestehende Vertragspartner-Validierung und Wizard-Fehlerbehandlung aus R0177 bleiben enthalten. Der Einrichtungsassistent ist über die Optionen bestehender Installationen erreichbar; ein Update erfordert keine Neuinstallation.
+- Sensorbezeichnungen für beide Bruttopreis-Entitäten in Deutsch und Englisch übersetzt.
+- Rollback-Versuche werden je Store einzeln fortgesetzt; auch ein unvollständiger Rollback wird dauerhaft als solcher protokolliert.
+- Regressionstests für Bruttopreis-Entitäten, richtungsbezogene Vertragsauflösung, Währungskennung, Rücksetzungshistorie und ausgeschlossene Zähler ergänzt.
+
+## 0.0.2 Beta – R0177
+
+- Behebt die Vertragspartner-Eingabe im dauerhaft verfügbaren Einrichtungsassistenten: Unicode-Buchstaben und Ziffern sind zulässig, mindestens ein Zeichen ist erforderlich; Leerzeichen innerhalb des Namens und Sonderzeichen werden abgewiesen.
+- Validiert den Vertragspartner sowohl im Formularschema als auch erneut serverseitig beim Absenden.
+- Verwendet vorhandene Vertragspartner bei identischer Schreibweise (ohne Beachtung der Groß-/Kleinschreibung) erneut, statt Dubletten anzulegen.
+- Prüft die Auswahl vorhandener Vertragspartner gegen die tatsächlich vorhandenen IDs.
+- Protokolliert Ausnahmen beim Übergang zum nächsten Wizard-Schritt mit vollständigem Traceback und zeigt eine lokalisierte, wiederherstellbare Fehlermeldung. Zwischengespeicherte Eingaben werden dabei nicht persistiert.
+- Ergänzt deutsche und englische Fehlermeldungen sowie Regressionstests.
+
+## 0.0.2 Beta – R0176
+
+- Einrichtungsassistent ist jetzt auch bei bestehenden Installationen dauerhaft über die Optionen erreichbar; eine Neuinstallation ist nicht erforderlich.
+- Bestehende Verträge, Vertragspartner und Zähler werden beim Start des Assistenten als unveränderte Ausgangsbasis übernommen und können für neue Zuordnungen wiederverwendet werden.
+- Änderungen werden zunächst nur im Flow zwischengespeichert und erst mit „Fertigstellen“ gemeinsam in die Optionen übernommen. Abbruch vor dem Abschluss verändert die bestehende Konfiguration nicht.
+- Der Assistent ergänzt neue Datensätze anhand eindeutiger IDs und überschreibt keine bereits vorhandenen Datensätze.
+- Einrichtungsassistent-Dialoge und Menüeintrag wurden für Deutsch und Englisch ergänzt.
+
+## 0.0.2 Beta.1 – R0175
+
+### Changed
+- Neuer mehrstufiger Ersteinrichtungsassistent mit Auswahl der Messrichtungen, Vertragspartner, getrennt erfassbaren und überspringbaren Verträgen, Zähleranordnung und richtungsabhängigen Messwert-Entitäten.
+- Die Ersteinrichtung zeigt vor dem Abschluss eine schreibgeschützte Zusammenfassung; erst „Fertigstellen“ legt die Konfiguration an.
+- Sensoren für eine nicht konfigurierte Messrichtung werden bei der Ersteinrichtung nicht erzeugt.
+- Kontostand-Sensoren berechnen ihre Abrechnung nur bei einer Änderung des Quellzählerstands oder beim lokalen Tageswechsel neu. Wiederholte Home-Assistant-Abfragen von `native_value` liefern den zwischengespeicherten Cent-genauen Wert und lösen keine erneute Listen-/Buchungsberechnung aus.
+- Die zeitabhängige Grundpreis- und Abschlagsberechnung wird weiterhin um 00:00:00 Uhr lokal aktualisiert.
+- Die zentrale Release-Revision der „Über“-Anzeige wurde auf R0175 angehoben.
+
+### Tests
+- Regressionstests für den O(1)-Zugriff auf den Kontostand-Cache sowie dessen Aktualisierung bei Quellwertänderung und Mitternacht ergänzt.
+- Die bisherigen Release-Metadaten-Regressionstests auf die neue Revision aktualisiert.
+
+
+## 0.0.2 Beta.1 R0172 – Zählertausch
+
+- Ergänzt den Menüpunkt „Zählertausch“ mit Auswahl genau eines vorbereiteten neuen und eines aktiven alten Zählers.
+- Ergänzt Datum und Uhrzeit des physischen Tauschs sowie eine schreibgeschützte Kontrollvorschau mit acht Zeitraumwerten, aktuellen Buchungs-/Kontostanddaten und – sofern ein neuer Messwert vorliegt – einer finanziellen Vorschau; abschließende separate Bestätigung.
+- Verwendet manuell festgelegte Endzählerstände vorrangig; andernfalls wird der letzte gültige HA-Messwert herangezogen.
+- Erhält die logische Zähler-ID, Vertrags- und Abrechnungszuordnung, Buchungen sowie die bestehenden HA-Messwert-Entitäten.
+- Historisiert alte und neue physische Zählersegmente getrennt für Verbrauch und Einspeisung in SQLite.
+- Ergänzt eine gruppierte Datenbankoperation, die alle Segmentdatensätze vor dem Schreiben validiert und gemeinsam speichert.
+- Hinterlegt den bestätigten Endstand als Zählerwechsel-Ereignis, damit die vorhandene Offset-Logik nach einem Messwertsprung fortschreiben kann.
+- Aktualisiert deutsche und englische Übersetzungen sowie Regressionstests.
+- Noch offene Qualitätssicherung: vollständige Ende-zu-Ende-Prüfung der finanziellen Abrechnung und der acht Zeitraum-Sensoren bei rückwirkenden Tauschen und Messlücken; diese Fälle müssen vor einer Produktivfreigabe zusätzlich im Home-Assistant-Laufzeittest geprüft werden.
+
 ## 0.0.2 Beta R171 – 27.11.2026
 
 - Datenbankinformationen zeigen den dynamischen vollständigen Pfad einschließlich Dateiname an.
@@ -594,3 +1393,56 @@ The public change history starts with the first released version.
 
 ### Validation limits
 - The Home Assistant package/runtime is not installed in the build environment. Actual entity-registry update behavior, Recorder integration, device-page rendering, midnight event handling, and long-term statistics must still be confirmed in the user's Home Assistant instance.
+
+
+## 0.0.2 Beta.1 – R0173
+
+- Tages- und Wochenperioden prüfen den Wochenwechsel jetzt beide um 00:00:00 Uhr; die bisherige Verzögerung des Wochen-/Periodenwechsels um fünf Sekunden entfällt.
+- Der stündliche Prognose-Lerncallback ist als Home-Assistant-Callback gekennzeichnet, damit `hass.async_create_task()` threadsicher aus dem Event-Loop aufgerufen wird.
+- Die Prognose-Lernhistorie, ihre getrennten Verbrauchs-/Einspeisungsspeicher und die übrigen Berechnungswege bleiben unverändert.
+
+
+## 0.0.2 Beta – R0180
+
+- Options-Wizard: Messrichtungswerte robust normalisieren, um Unterschiede zwischen HA-Frontend-Selector-Payloads abzufangen.
+- Options-Wizard: Nur-Verbrauch und Nur-Einspeisung überspringen die nicht benötigte Auswahl der Zähleranordnung.
+- Options-Wizard: Zähler können beim Anlegen als Zählertausch-Kandidat vorbereitet werden; richtungsbezogene Endstände und manuelle Kennzeichen werden mitgespeichert.
+- Options-Wizard: Mehrfachzuordnung derselben HA-Messwert-Entität wird verhindert.
+- Verwaltung: Menüpunkt „Einrichtungsassistent“ in „Neuen Zähler hinzufügen“ umbenannt.
+- Übersetzungen und Regressionstests für alle drei Messrichtungsvarianten sowie bidirektionale und getrennte Zähler ergänzt.
+
+### R0180 – Qualitätssicherung
+- 639 automatisierte Regressionstests bestanden.
+- Python-/JavaScript-Syntax, JSON-Dateien und DE/EN-Wizard-Übersetzungen geprüft.
+- Ein echter Home-Assistant-Frontend-Laufzeittest war in der Build-Umgebung mangels installierter HA-Core-Laufzeit und Netzwerkzugriff nicht möglich.
+
+
+## 0.0.2 Beta – R0186
+
+- Behebt den Vertragsformular-Abbruch durch den von Home Assistant abgelehnten `NumberSelector`-Schrittwert `"any"`.
+- Arbeitspreis Verbrauch und Einspeisevergütung werden im bestehenden Wizard als native Textfelder erfasst und serverseitig mit Dezimalkomma/-punkt und maximal sechs Nachkommastellen validiert.
+- Ungültige Tarifeingaben verhindern das Staging des Vertrags und zeigen einen lokalisierten Formularfehler.
+- NumberSelector-Helfer lehnt künftig nicht unterstützte Schrittweiten vor dem Anzeigen des Formulars explizit ab.
+
+## 0.0.2 Beta – R0186
+
+- Behebt den durch den Nutzer-Traceback bestätigten Folgefehler beim Übergang vom Vertragspartner zum Verbrauchs-/Einspeisevertrag. Die Ursache war `NumberSelectorConfig(step="any")`, das die konkrete HA-2026.11.1-/Probatio-Validierung nicht akzeptierte.
+- Hochpräzise Netto-Arbeitspreise und Einspeisevergütungen werden im Wizard als native primitive Textfelder erfasst, nicht mehr als NumberSelector. Damit wird für diese Felder keine problematische `step`-Konfiguration an Home Assistant übergeben.
+- Servervalidierung akzeptiert Dezimalkomma und Dezimalpunkt, begrenzt auf nichtnegative Werte mit maximal sechs Nachkommastellen. Ungültige Eingaben zeigen `invalid_tariff_input`; der Vertrag wird nicht gestaged.
+- Der allgemeine `_num`-Helper weist Schrittweiten unter `0.001` jetzt ausdrücklich zurück, damit solche Selector-Schemata nicht erneut unbemerkt entstehen.
+- Deutsche und englische Fehlermeldungen, README, Changelog und zentrale Revisionsanzeige auf R0186 aktualisiert.
+
+### R0186 – Qualitätssicherung
+- **667 Regressionstests bestanden**, einschließlich beider Vertragsrichtungen, Vertragspartner-zu-Vertragsformular-Übergang, Dezimalkomma/-punkt, sechs Nachkommastellen, Ablehnung von sieben Nachkommastellen ohne Staging, beide Verträge im selben Wizard, Zählertausch-Vorbereitung und Abschluss bis „Fertigstellen“.
+- Python-Kompilierung, JavaScript-Syntax, JSON-Validität, deutsche/englische Übersetzungs-Key-Parität und ZIP-Integrität geprüft.
+- Ein vollständiger Home-Assistant-Core-/Frontend-Laufzeittest ist in dieser Build-Umgebung nicht verfügbar. Der gemeldete Fehler wird an seiner Ursache beseitigt, indem das problematische NumberSelector-Feld entfernt wird; die Formular- und OptionsFlow-Logik ist durch Regressionstests abgedeckt.
+
+## R0207 – Beschriftung Stromzählerverwaltung
+- Dialogtitel und Aktionsbeschriftungen der Stromzählerverwaltung präzisiert: „Stromzähler“ statt „Zähler“.
+- Deutsche und englische Übersetzungen einschließlich Beschreibung und Auswahlfeld synchronisiert.
+
+## Laufende Qualitätssicherung – Template-Integration-Isolation
+- R0212-Codeprüfung: Das Manifest deklariert keine Abhängigkeit zur Home-Assistant-Integration `template`; die Integration lädt ausschließlich die eigene `sensor`-Plattform.
+- Keine Template-Plattform-Imports, Template-Setup-Hooks oder Schreibzugriffe auf eine `template:`-Konfiguration gefunden.
+- Regressionstests sichern diese architektonische Trennung gegen spätere unbeabsichtigte Kopplung ab.
+- Keine Laufzeitänderung am VerbrauchsMonitor vorgenommen, da kein ursächlicher Pfad zur Fehlermeldung „Invalid config: template“ erkennbar ist. Ein Home-Assistant-Startlog mit dem konkreten Setup-Fehler bleibt erforderlich, um dessen tatsächliche Ursache zu bestimmen.

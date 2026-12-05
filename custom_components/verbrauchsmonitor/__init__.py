@@ -1,44 +1,66 @@
 """VerbrauchsMonitor integration."""
 from __future__ import annotations
 import json
+import logging
+from time import monotonic
+import voluptuous as vol
 from calendar import monthrange
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN, PLATFORMS
 from .frontend import async_register_card
-from .database import status as db_status, optimize as db_optimize, export_database, import_database
+from .database import status as db_status, optimize as db_optimize, export_database, import_database, remove_legacy_public_export
 from .registry_cleanup import expected_sensor_unique_ids, expected_entity_ids
+from .api import DatabaseExportView, SettlementPdfView
+from .service_security import async_register_admin_service
+from .startup import StartupQueue
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up integration-wide resources."""
     await async_register_card(hass)
+    try:
+        await hass.async_add_executor_job(remove_legacy_public_export, hass)
+    except OSError:
+        _LOGGER.exception("VerbrauchsMonitor: Alter öffentlicher Datenbankexport konnte nicht entfernt werden")
+    hass.http.register_view(DatabaseExportView())
+    hass.http.register_view(SettlementPdfView())
+
     async def handle_status(call):
         """Return the current local database status through the registered integration service."""
         entries = [entry for entry in hass.config_entries.async_entries(DOMAIN)]
-        result=await hass.async_add_executor_job(db_status, hass, entries); hass.states.async_set("sensor.verbrauchsmonitor_datenbankstatus", result.get("status", "error"), result)
+        return await hass.async_add_executor_job(db_status, hass, entries)
     async def handle_optimize(call):
         """Run the local database optimization operation in the executor."""
-        result=await hass.async_add_executor_job(db_optimize, hass); hass.states.async_set("sensor.verbrauchsmonitor_datenbankstatus", result.get("status", "error"), result)
+        return await hass.async_add_executor_job(db_optimize, hass)
     async def handle_export(call):
         """Export the integration database to the requested service response."""
-        url=await hass.async_add_executor_job(export_database, hass); hass.states.async_set("sensor.verbrauchsmonitor_datenbank_export", url)
+        filename = await hass.async_add_executor_job(export_database, hass)
+        return {"filename": filename, "download_url": "/api/verbrauchsmonitor/database/export"}
     async def handle_import(call: ServiceCall):
         """Validate and import a supplied database payload."""
         try:
             result=await hass.async_add_executor_job(import_database, hass, call.data["filename"])
         except (OSError, ValueError, json.JSONDecodeError) as err:
-            hass.states.async_set("sensor.verbrauchsmonitor_datenbankstatus", "error", {"message": str(err)})
-            raise
-        hass.states.async_set("sensor.verbrauchsmonitor_datenbankstatus", result.get("status", "error"), result)
-    hass.services.async_register(DOMAIN, "database_status", handle_status)
-    hass.services.async_register(DOMAIN, "database_optimize", handle_optimize)
-    hass.services.async_register(DOMAIN, "database_export", handle_export)
-    hass.services.async_register(DOMAIN, "database_import", handle_import)
+            raise HomeAssistantError(f"Datenbankimport fehlgeschlagen: {err}") from err
+        return result
+    # All data-management operations are administrator-only. These services
+    # expose or modify contracts, meter readings, payments and database files.
+    async_register_admin_service(hass, DOMAIN, "database_status", handle_status, supports_response=SupportsResponse.ONLY)
+    async_register_admin_service(hass, DOMAIN, "database_optimize", handle_optimize, supports_response=SupportsResponse.OPTIONAL)
+    async_register_admin_service(hass, DOMAIN, "database_export", handle_export, supports_response=SupportsResponse.ONLY)
+    async_register_admin_service(
+        hass, DOMAIN, "database_import", handle_import,
+        schema=vol.Schema({vol.Required("filename"): vol.All(str, vol.Length(min=1, max=128))}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
 
     async def handle_set_baseline(call: ServiceCall):
         """Update a meter's previous-period closing reading and reload entities."""
@@ -46,21 +68,24 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         meter_id = call.data["meter_id"]
         direction = call.data["direction"]
         if direction not in ("consumption", "feed_in"):
-            raise ValueError("Ungültige Abrechnungsrichtung")
+            raise HomeAssistantError("Ungültige Abrechnungsrichtung")
         from decimal import Decimal
         value = Decimal(str(call.data["value"]))
         if not value.is_finite() or value < 0 or max(0, -value.as_tuple().exponent) > 6:
-            raise ValueError("Zählerstände müssen gültig sein und dürfen höchstens sechs Nachkommastellen haben")
+            raise HomeAssistantError("Zählerstände müssen gültig sein und dürfen höchstens sechs Nachkommastellen haben")
         entry = hass.config_entries.async_get_entry(entry_id)
         if entry is None or entry.domain != DOMAIN:
-            raise ValueError("VerbrauchsMonitor-Konfiguration nicht gefunden")
+            raise HomeAssistantError("VerbrauchsMonitor-Konfiguration nicht gefunden")
         key = "previous_consumption_reading" if direction == "consumption" else "previous_feed_in_reading"
         meters = [dict(m) for m in entry.options.get("meters", [])]
         target = next((m for m in meters if m.get("id") == meter_id), None)
         if target is None:
-            raise ValueError("Zähler nicht gefunden")
+            raise HomeAssistantError("Zähler nicht gefunden")
         if direction == "feed_in" and not target.get("feed_in_entity"):
-            raise ValueError("Für diesen Zähler ist keine Einspeisung konfiguriert")
+            raise HomeAssistantError("Für diesen Zähler ist keine Einspeisung konfiguriert")
+        from .measurement_validation import latest_explicit_exchange
+        if latest_explicit_exchange(target.get("meter_changes", []), direction):
+            raise HomeAssistantError("Nach Zählertausch bitte die Zählerstandskorrektur verwenden / Use the meter reading correction after exchange")
         from homeassistant.util import dt as dt_util
         old_value = target.get(key, "0")
         source_key = "feed_in_baseline_source" if direction == "feed_in" else "consumption_baseline_source"
@@ -74,21 +99,40 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         target[source_key] = "corrected" if previous_source == "routine" else "manual"
         target[date_key] = dt_util.now().date().isoformat()
         target[history_key] = history
+        if direction == "consumption":
+            from .settlement import settlement_periods
+
+            contract_id = target.get("consumption_contract_id") or target.get("contract_id")
+            contract = next((item for item in entry.options.get("contracts", [])
+                             if item.get("id") == contract_id), {})
+            if contract.get("scheduled_tariff_effective_from"):
+                period = settlement_periods(contract, dt_util.now().date()).get("interim")
+                if period:
+                    target["consumption_baseline_period_start"] = period[0].isoformat()
+                    target["billing_period_start"] = period[0].isoformat()
+                    target["billing_period_end"] = period[1].isoformat()
         hass.config_entries.async_update_entry(entry, options={**dict(entry.options), "meters": meters})
 
-    hass.services.async_register(DOMAIN, "set_billing_baseline", handle_set_baseline)
+    async_register_admin_service(
+        hass, DOMAIN, "set_billing_baseline", handle_set_baseline,
+        schema=vol.Schema({
+            vol.Required("entry_id"): str, vol.Required("meter_id"): str,
+            vol.Required("direction"): vol.In(("consumption", "feed_in")),
+            vol.Required("value"): vol.Coerce(str),
+        }),
+    )
 
     async def handle_update_contract(call: ServiceCall):
         """Update supported tariff fields from the billing card, values are gross."""
         from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
         entry = hass.config_entries.async_get_entry(call.data["entry_id"])
         if entry is None or entry.domain != DOMAIN:
-            raise ValueError("VerbrauchsMonitor-Konfiguration nicht gefunden")
+            raise HomeAssistantError("VerbrauchsMonitor-Konfiguration nicht gefunden")
         contract_id = str(call.data["contract_id"])
         contracts = [dict(item) for item in entry.options.get("contracts", [])]
         contract = next((item for item in contracts if item.get("id") == contract_id), None)
         if contract is None:
-            raise ValueError("Vertrag nicht gefunden")
+            raise HomeAssistantError("Vertrag nicht gefunden")
         try:
             vat = Decimal(str(call.data.get("vat_rate_percent", contract.get("vat_rate", 19))))
             if not vat.is_finite() or vat < 0 or vat > 100:
@@ -111,7 +155,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 contract[stored] = str(net_value.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP))
             contract["vat_rate"] = float(vat)
         except (InvalidOperation, ValueError, TypeError, ArithmeticError):
-            raise ValueError("Ungültige Vertrags- oder Tarifwerte") from None
+            raise HomeAssistantError("Ungültige Vertrags- oder Tarifwerte") from None
         options = {**dict(entry.options), "contracts": contracts}
         # The billing card edits the previous-period closing readings in the
         # same save operation as contract tariffs. Keep meter baselines central.
@@ -119,16 +163,20 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             meters = [dict(item) for item in options.get("meters", [])]
             meter = next((item for item in meters if item.get("id") == call.data.get("meter_id")), None)
             if meter is None:
-                raise ValueError("Zähler nicht gefunden")
+                raise HomeAssistantError("Zähler nicht gefunden")
             for incoming, stored in (("previous_consumption_reading", "previous_consumption_reading"), ("previous_feed_in_reading", "previous_feed_in_reading")):
                 if incoming in call.data:
+                    from .measurement_validation import latest_explicit_exchange
+                    direction = "feed_in" if stored == "previous_feed_in_reading" else "consumption"
+                    if latest_explicit_exchange(meter.get("meter_changes", []), direction):
+                        raise HomeAssistantError("Nach Zählertausch bitte die Zählerstandskorrektur verwenden / Use the meter reading correction after exchange")
                     raw = str(call.data[incoming]).strip().replace(" ", "")
                     raw = raw.replace(".", "").replace(",", ".") if "," in raw else raw
                     value = Decimal(raw)
                     if not value.is_finite() or value < 0:
-                        raise ValueError("Ungültiger Endzählerstand")
+                        raise HomeAssistantError("Ungültiger Endzählerstand")
                     if max(0, -value.as_tuple().exponent) > 6:
-                        raise ValueError("Zählerstände dürfen höchstens sechs Nachkommastellen haben")
+                        raise HomeAssistantError("Zählerstände dürfen höchstens sechs Nachkommastellen haben")
                     source_key = "feed_in_baseline_source" if stored == "previous_feed_in_reading" else "consumption_baseline_source"
                     date_key = "feed_in_baseline_updated_at" if stored == "previous_feed_in_reading" else "consumption_baseline_updated_at"
                     history_key = "feed_in_baseline_history" if stored == "previous_feed_in_reading" else "consumption_baseline_history"
@@ -150,18 +198,20 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             import uuid
             raw_changes = call.data["meter_changes"]
             if not isinstance(raw_changes, list):
-                raise ValueError("Ungültige Zählerwechsel-Liste")
+                raise HomeAssistantError("Ungültige Zählerwechsel-Liste")
             meters = [dict(item) for item in options.get("meters", [])]
             meter = next((item for item in meters if item.get("id") == call.data.get("meter_id")), None)
             if meter is None:
-                raise ValueError("Zähler nicht gefunden")
+                raise HomeAssistantError("Zähler nicht gefunden")
+            if any(change.get("exchange_id") for change in meter.get("meter_changes", [])):
+                raise HomeAssistantError("Bestätigte Zählerwechsel sind geschützt / Confirmed exchanges are protected")
             changes = []
             for record in raw_changes:
                 if not isinstance(record, dict):
-                    raise ValueError("Ungültiger Zählerwechsel")
+                    raise HomeAssistantError("Ungültiger Zählerwechsel")
                 date = str(record.get("date", ""))[:10]
                 if len(date) != 10:
-                    raise ValueError("Für jeden Zählerwechsel ist ein Datum erforderlich")
+                    raise HomeAssistantError("Für jeden Zählerwechsel ist ein Datum erforderlich")
                 from datetime import date as date_type
                 date_type.fromisoformat(date)
                 item = {"id": str(record.get("id") or uuid.uuid4()), "date": date}
@@ -170,19 +220,38 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                     if value not in (None, ""):
                         number = Decimal(str(value))
                         if not number.is_finite() or number < 0:
-                            raise ValueError("Zählerwechselwerte müssen gültige nichtnegative Zahlen sein")
+                            raise HomeAssistantError("Zählerwechselwerte müssen gültige nichtnegative Zahlen sein")
                         item[key] = float(number)
                 if "consumption_reading" not in item:
-                    raise ValueError("Verbrauchs-Endstand fehlt")
+                    raise HomeAssistantError("Verbrauchs-Endstand fehlt")
                 if meter.get("feed_in_entity") and "feed_in_reading" not in item:
-                    raise ValueError("Einspeisungs-Endstand fehlt")
+                    raise HomeAssistantError("Einspeisungs-Endstand fehlt")
                 changes.append(item)
             changes.sort(key=lambda item: item["date"])
             meter["meter_changes"] = changes
             options["meters"] = meters
         hass.config_entries.async_update_entry(entry, options=options)
 
-    hass.services.async_register(DOMAIN, "update_contract", handle_update_contract)
+    async_register_admin_service(
+        hass, DOMAIN, "update_contract", handle_update_contract,
+        schema=vol.Schema({
+            vol.Required("entry_id"): str, vol.Required("contract_id"): str,
+            vol.Optional("vat_rate_percent"): vol.Coerce(str),
+            vol.Optional("purchase_price_gross_ct_kwh"): vol.Coerce(str),
+            vol.Optional("feed_in_price_gross_ct_kwh"): vol.Coerce(str),
+            vol.Optional("base_price_gross"): vol.Coerce(str),
+            vol.Optional("monthly_advance_gross"): vol.Coerce(str),
+            vol.Optional("previous_consumption_reading"): vol.Coerce(str),
+            vol.Optional("previous_feed_in_reading"): vol.Coerce(str),
+            vol.Optional("meter_id"): str,
+            vol.Optional("meter_changes"): [vol.Schema({
+                vol.Optional("id"): str,
+                vol.Required("date"): str,
+                vol.Optional("consumption_reading"): vol.Coerce(str),
+                vol.Optional("feed_in_reading"): vol.Coerce(str),
+            })],
+        }),
+    )
     return True
 
 
@@ -208,30 +277,30 @@ async def _async_apply_routine_baselines(hass: HomeAssistant, entry: ConfigEntry
     """
     from homeassistant.util import dt as dt_util
     today = dt_util.now().date()
+    from .settlement import apply_scheduled_tariff, settlement_periods
+
     options = dict(entry.options)
-    contracts = {str(item.get("id")): item for item in options.get("contracts", [])}
+    previous = options.get("contracts", [])
+    updated = [apply_scheduled_tariff(item, today) for item in previous]
+    contracts = {str(item.get("id")): item for item in updated}
     meters = [dict(item) for item in options.get("meters", [])]
-    changed = False
+    changed = any(old is not new for old, new in zip(previous, updated, strict=True))
     for meter in meters:
-        contract = contracts.get(str(meter.get("contract_id")), {})
-        anchor_text = contract.get("billing_period_start") or contract.get("billing_start") or contract.get("contract_start")
-        if not anchor_text:
-            continue
-        try:
-            anchor = date.fromisoformat(str(anchor_text)[:10])
-            months = max(1, int(contract.get("billing_period_months", 12)))
-        except (ValueError, TypeError):
-            continue
-        current_period_start = _period_start_for_date(anchor, months, today)
-        # Only capture on the actual boundary. If Home Assistant was offline
-        # that day, do not pretend a later reading was the boundary reading.
-        if current_period_start != today:
-            continue
-        period_marker = today.isoformat()
         for direction, entity_key, reading_key in (
             ("consumption", "consumption_entity", "previous_consumption_reading"),
             ("feed_in", "feed_in_entity", "previous_feed_in_reading"),
         ):
+            contract_id = meter.get(f"{direction}_contract_id") or meter.get("contract_id")
+            contract = contracts.get(str(contract_id), {})
+            try:
+                current = settlement_periods(contract, today).get("interim")
+            except (TypeError, ValueError, OverflowError):
+                continue
+            # A later reading must not be used as if it were the boundary value.
+            current_period_start = current[0] if current else None
+            if current_period_start != today:
+                continue
+            period_marker = today.isoformat()
             period_key = f"{direction}_baseline_period_start"
             if meter.get(period_key) == period_marker:
                 continue
@@ -242,8 +311,9 @@ async def _async_apply_routine_baselines(hass: HomeAssistant, entry: ConfigEntry
             if state is None or state.state in ("unknown", "unavailable"):
                 continue
             try:
-                reading = Decimal(str(state.state))
-                if not reading.is_finite() or reading < 0:
+                from .measurement_validation import reading_from_state
+                reading = reading_from_state(state)
+                if reading is None:
                     continue
             except (InvalidOperation, ValueError):
                 continue
@@ -254,24 +324,58 @@ async def _async_apply_routine_baselines(hass: HomeAssistant, entry: ConfigEntry
             old_value = meter.get(reading_key, "0")
             # A new billing period is a distinct historical event even when
             # the numerical reading happens to be unchanged.
-            history.append({"value": str(old_value), "source": meter.get(source_key, "manual"), "date": meter.get(date_key)})
+            previous_period = settlement_periods(contract, today).get("annual")
+            history.append({
+                "value": str(old_value), "source": meter.get(source_key, "manual"),
+                "date": meter.get(date_key), "period_start": meter.get(period_key) or (
+                    previous_period[0].isoformat() if previous_period and
+                    previous_period[0].isoformat() == str(contract.get("billing_period_start") or
+                    contract.get("billing_start") or contract.get("contract_start"))[:10] else None
+                ),
+            })
             meter[reading_key] = str(reading)
             meter[source_key] = "routine"
             meter[date_key] = period_marker
             meter[history_key] = history
             meter[period_key] = period_marker
             meter["billing_period_start"] = period_marker
+            meter["billing_period_end"] = current[1].isoformat()
             changed = True
     if changed:
-        hass.config_entries.async_update_entry(entry, options={**options, "meters": meters})
+        hass.config_entries.async_update_entry(entry, options={**options, "meters": meters, "contracts": updated})
     return changed
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up a configured VerbrauchsMonitor entry."""
+    setup_started = monotonic()
+    # The first-run wizard stages all values in ConfigEntry.data and commits
+    # them to options only after its final confirmation. Move that committed
+    # payload once, before entities or database migrations read the options.
+    staged_setup = entry.data.get("initial_setup")
+    if isinstance(staged_setup, dict):
+        options = dict(entry.options)
+        for key in ("contracts", "meters", "contract_partners"):
+            if key in staged_setup and key not in options:
+                options[key] = staged_setup[key]
+        hass.config_entries.async_update_entry(
+            entry,
+            data={key: value for key, value in entry.data.items() if key != "initial_setup"},
+            options=options,
+        )
+        entry = hass.config_entries.async_get_entry(entry.entry_id) or entry
+    # Recover confirmed exchanges before registry cleanup or sensor reads.
+    # Failure deliberately prevents setup of inconsistent measurement sources.
+    from .exchange_recovery import async_recover_exchanges
+    try:
+        await async_recover_exchanges(hass, entry)
+    except Exception:
+        _LOGGER.exception("VerbrauchsMonitor: Zählertausch-Wiederherstellung fehlgeschlagen; Start abgebrochen")
+        raise
     # Register the Lovelace resource from the config-entry path as well.
     # Registration is idempotent, so this also repairs a missing resource after upgrades.
-    await async_register_card(hass)
+    # Retry resource registration only after the measured platform setup.
+    # Integration-wide async_setup already registers the resource.
     # Remove orphaned sensor registry entries left behind by renamed meters or
     # disabled optional sources. Only this integration's sensor entities for
     # this config entry are considered; unrelated entities are never touched.
@@ -307,37 +411,50 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # R039 global bookings are imported once into the durable ledger and remain
     # unresolved until the user assigns meter + direction. Never auto-allocate.
-    from .database import migrate_legacy_bookings, load_data
-    await hass.async_add_executor_job(
-        migrate_legacy_bookings,
-        hass,
-        entry.entry_id,
-        list(entry.options.get("bookings", [])),
-        list(entry.options.get("meters", [])),
-    )
-    await hass.async_add_executor_job(load_data, hass)
+    from .database import prepare_startup_ledger
+    registry_elapsed = monotonic() - setup_started
+    database_started = monotonic()
+    ledger = await hass.async_add_executor_job(
+        prepare_startup_ledger, hass, entry, list(hass.config_entries.async_entries(DOMAIN)))
+    database_elapsed = monotonic() - database_started
     # R169: keep contracts and logical meters in dedicated SQLite domain
     # tables as well as in their existing config-entry authority. Pass the
     # complete current entry set so stale projections can be reconciled safely.
-    from .database import sync_config_entries
-    await hass.async_add_executor_job(
-        sync_config_entries,
-        hass,
-        hass.config_entries.async_entries(DOMAIN),
-    )
     hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {"entry": entry}
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # Apply a billing-start baseline once when HA starts on the boundary date,
-    # then retry every five minutes on that date if a source sensor was not yet
-    # available. A missed boundary date is intentionally not backfilled.
+    # Share one ledger snapshot across platform setup; discard it after setup.
+    platform_started = monotonic()
+    startup = StartupQueue(lambda coro, name: entry.async_create_background_task(hass, coro, name))
+    runtime = {"entry": entry, "setup_ledger": ledger, "startup_queue": startup}
+    hass.data[DOMAIN][entry.entry_id] = runtime
+    entry.async_on_unload(startup.close)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        startup.close()
+        raise
+    finally:
+        runtime.pop("setup_ledger", None)
+    platform_elapsed = monotonic() - platform_started
+    # R0240: never roll forward the old billing baseline before its immutable
+    # archive exists. Run boundary checks outside sensor platform setup.
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     from homeassistant.helpers.event import async_track_time_change
-    await _async_apply_routine_baselines(hass, entry)
-    async def _daily_baseline_check(now):
-        """Retry billing-baseline capture while the current date is a billing-period boundary."""
-        await _async_apply_routine_baselines(hass, entry)
-    entry.async_on_unload(async_track_time_change(hass, _daily_baseline_check, minute=range(0, 60, 5), second=0))
+    from homeassistant.util import dt as dt_util
+    from .automatic_settlement import AutomaticSettlement
+    scheduler = AutomaticSettlement(hass, entry)
+    entry.async_on_unload(async_track_time_change(hass, scheduler.tick, minute=range(0, 60, 5), second=0))
+    elapsed = monotonic() - setup_started
+    # R0245: startup latency is accepted for this release. Retain the
+    # measurements in memory without a threshold warning or INFO log.
+    runtime["startup_timings"] = {"total": elapsed, "registry": registry_elapsed,
+                                  "database": database_elapsed, "platform": platform_elapsed,
+                                  "sensor_build": runtime.get("sensor_build_elapsed", 0),
+                                  "platform_other": max(0, platform_elapsed - runtime.get("sensor_build_elapsed", 0))}
+    # No restoration, history request or accounting calculation runs before
+    # the complete platform setup has returned. Do not defer forwarding itself.
+    startup.submit("automatic_settlement", 30, lambda: scheduler.tick(dt_util.now()))
+    startup.submit("frontend_registration", 40, lambda: async_register_card(hass))
+    startup.release()
     return True
 
 

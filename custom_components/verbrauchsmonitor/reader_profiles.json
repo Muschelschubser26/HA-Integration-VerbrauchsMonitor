@@ -1,0 +1,66 @@
+[
+  {
+    "id": "tasmota_sml",
+    "version": 2,
+    "platforms": [
+      "tasmota"
+    ],
+    "roles": {
+      "consumption_entity": [
+        "e320_e_in",
+        "e_in",
+        "1_8_0"
+      ],
+      "feed_in_entity": [
+        "e320_e_out",
+        "e_out",
+        "2_8_0"
+      ],
+      "meter_number": [
+        "e320_meter_number",
+        "meter_number"
+      ],
+      "shared_power_entity": [
+        "e320_power",
+        "power",
+        "16_7_0"
+      ]
+    },
+    "counter_unit": "kWh",
+    "allow_missing_counter_metadata": true,
+    "match_any": [
+      [
+        "consumption_entity",
+        "meter_number",
+        "shared_power_entity"
+      ],
+      [
+        "feed_in_entity",
+        "meter_number",
+        "shared_power_entity"
+      ],
+      [
+        "consumption_entity",
+        "feed_in_entity",
+        "meter_number"
+      ]
+    ],
+    "priority": [
+      [
+        "e320_e_in",
+        "e320_e_out"
+      ],
+      [
+        "e_in",
+        "e_out"
+      ],
+      [
+        "e320"
+      ],
+      [
+        "e"
+      ]
+    ],
+    "meter_number_decoder": "sml_lgz_e320"
+  }
+]

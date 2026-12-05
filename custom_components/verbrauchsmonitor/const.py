@@ -33,10 +33,10 @@ CONF_BILLING_END: Final = "billing_end"
 
 CARD_URL: Final = "/verbrauchsmonitor/verbrauchsmonitor-card.js"
 CARD_FILENAME: Final = "verbrauchsmonitor-card.js"
-RELEASE_VERSION: Final = "0.0.1"
+RELEASE_VERSION: Final = "0.1.0"
 RELEASE_STAGE: Final = "Prod"
-RELEASE_REVISION: Final = "R0171"
-INTEGRATION_VERSION: Final = "0.0.1"
+RELEASE_REVISION: Final = "R0255"
+INTEGRATION_VERSION: Final = "0.1.0-r0255"
 
 ROLE_CONFIG: Final = {
     CONF_CONSUMPTION_ENTITY: ("consumption_counter", "Verbrauch Zählerstand", "mdi:counter"),

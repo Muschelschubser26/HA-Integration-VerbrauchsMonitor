@@ -141,57 +141,79 @@ register_module("B", _module_b)
 
 
 
-def environmental_reliability_factors(hass, meter_data: dict, now) -> dict:
-    """Return quality factors for configured, fresh and plausible weather sensors.
+ENVIRONMENT_DOMAINS = ("sensor", "number", "input_number")
+_ENVIRONMENT_SPECS = {
+    "outdoor_temperature_entity": ("outdoor_temperature", -80.0, 65.0, 48.0),
+    "outdoor_illuminance_entity": ("outdoor_illuminance", 0.0, 200000.0, 36.0),
+    "daily_precipitation_entity": ("daily_precipitation", 0.0, 2000.0, 36.0),
+    "outdoor_humidity_entity": ("outdoor_humidity", 0.0, 100.0, 48.0),
+    "outdoor_wind_direction_entity": ("wind_direction", 0.0, 360.0, 48.0),
+}
+_ENVIRONMENT_UNITS = {
+    "outdoor_temperature_entity": {"", "°C", "°F"},
+    "outdoor_illuminance_entity": {"", "lx"},
+    "daily_precipitation_entity": {"", "mm", "cm", "in"},
+    "outdoor_humidity_entity": {"", "%"},
+    "outdoor_wind_direction_entity": {"", "°", "deg", "degrees"},
+}
+_COMPASS_LABELS = {"n", "ne", "e", "se", "s", "sw", "w", "nw", "north", "northeast",
+                   "east", "southeast", "south", "southwest", "west", "northwest"}
 
-    These are data-quality indicators, not assumed weather benefits. Missing
-    optional entities are omitted. Numeric values are range-checked and stale
-    readings lose evidence weight through a deterministic freshness score.
+
+def normalized_environment_value(key, state):
+    """Return a plausible value in °C, lx, mm, %, or degrees/compass label.
+
+    Explicitly selected unitless numerical entities use the target unit. The
+    rain input is today's accumulated precipitation, not a lifetime total or
+    a forecast. The user must select the matching measurement semantics; units
+    alone cannot distinguish daily and lifetime counters. Nothing is written to
+    these entities. Invalid, incompatible or unavailable values provide no evidence.
     """
-    specifications = (
-        ("outdoor_temperature_entity", "outdoor_temperature", -80.0, 65.0, 48.0),
-        ("outdoor_illuminance_entity", "outdoor_illuminance", 0.0, 200000.0, 36.0),
-        ("daily_precipitation_entity", "daily_precipitation", 0.0, 2000.0, 36.0),
-        ("outdoor_humidity_entity", "outdoor_humidity", 0.0, 100.0, 48.0),
-    )
+    from math import isfinite
+    if state is None or key not in _ENVIRONMENT_SPECS:
+        return None
+    raw = str(getattr(state, "state", "")).strip()
+    unit = str((getattr(state, "attributes", {}) or {}).get("unit_of_measurement") or "").strip()
+    if unit not in _ENVIRONMENT_UNITS[key]:
+        return None
+    if key == "outdoor_wind_direction_entity" and raw.lower() in _COMPASS_LABELS:
+        return raw.lower()
+    try:
+        value = float(raw.replace(",", "."))
+    except (ValueError, TypeError):
+        return None
+    if not isfinite(value):
+        return None
+    if key == "outdoor_temperature_entity" and unit == "°F":
+        value = (value - 32.0) * 5.0 / 9.0
+    elif key == "daily_precipitation_entity":
+        value *= {"cm": 10.0, "in": 25.4}.get(unit, 1.0)
+    _, minimum, maximum, _ = _ENVIRONMENT_SPECS[key]
+    if not minimum <= value <= maximum or (key == "outdoor_wind_direction_entity" and value == maximum):
+        return None
+    return value
+
+
+def environmental_reliability_factors(hass, meter_data: dict, now) -> dict:
+    """Return freshness of configured, plausible optional environment inputs.
+
+    These diagnostics do not create an accuracy score from missing evidence.
+    Values are normalized with the same validation used by the selector.
+    """
     factors = {}
-    for config_key, factor_key, minimum, maximum, freshness_hours in specifications:
-        entity_id = meter_data.get(config_key)
+    for key, (factor_key, _, _, freshness_hours) in _ENVIRONMENT_SPECS.items():
+        entity_id = meter_data.get(key)
         if not entity_id:
             continue
         state = hass.states.get(entity_id)
-        if state is None or state.state in ("unknown", "unavailable", "none", ""):
+        if normalized_environment_value(key, state) is None:
             continue
-        try:
-            value = float(state.state.replace(",", "."))
-        except (AttributeError, TypeError, ValueError):
-            continue
-        if not minimum <= value <= maximum:
-            continue
-        updated = state.last_updated
+        updated = getattr(state, "last_updated", None)
         if updated is None:
             continue
-        age_hours = max(0.0, (now - updated).total_seconds() / 3600.0)
+        try:
+            age_hours = max(0.0, (now - updated).total_seconds() / 3600.0)
+        except (TypeError, AttributeError):
+            continue
         factors[factor_key] = max(0.0, min(100.0, 100.0 * (1.0 - age_hours / freshness_hours)))
-    # Wind direction may be a numeric azimuth or a cardinal/intercardinal label.
-    entity_id = meter_data.get("outdoor_wind_direction_entity")
-    if entity_id:
-        state = hass.states.get(entity_id)
-        if state is not None and state.state not in ("unknown", "unavailable", "none", ""):
-            raw = str(state.state).strip().lower()
-            valid = raw in {
-                "n", "ne", "e", "se", "s", "sw", "w", "nw",
-                "north", "northeast", "east", "southeast", "south",
-                "southwest", "west", "northwest",
-            }
-            if not valid:
-                try:
-                    azimuth = float(raw.replace(",", "."))
-                    valid = 0.0 <= azimuth < 360.0
-                except ValueError:
-                    valid = False
-            if valid and state.last_updated is not None:
-                age_hours = max(0.0, (now - state.last_updated).total_seconds() / 3600.0)
-                factors["wind_direction"] = max(0.0, min(100.0, 100.0 * (1.0 - age_hours / 48.0)))
     return factors
-

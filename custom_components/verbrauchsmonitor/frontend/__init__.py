@@ -73,6 +73,13 @@ async def _async_register_card_locked(hass: HomeAssistant, state: dict[str, Any]
         _schedule_retry(hass)
         return False
 
+    if not state.get("settlement_ui_registered"):
+        from homeassistant.components.frontend import add_extra_js_url
+
+        base_url = CARD_URL.rsplit("/", 1)[0]
+        add_extra_js_url(hass, f"{base_url}/settlement-preview.mjs?v={INTEGRATION_VERSION}")
+        state["settlement_ui_registered"] = True
+
     lovelace = hass.data.get("lovelace")
     if lovelace is None:
         _schedule_retry(hass)

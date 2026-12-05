@@ -3,63 +3,162 @@
     "step": {
       "user": {
         "title": "Set up VerbrauchsMonitor",
-        "description": "Central management for all contracts and electricity meters.",
-        "data": {}
+        "description": "Which measurement directions do you want to configure? Choose consumption and feed-in, consumption only, or feed-in only.",
+        "data": {
+          "directions": "Measurement directions:"
+        },
+        "submit": "Next"
+      },
+      "setup_partner": {
+        "title": "Contract partner",
+        "description": "Enter the contract partner. Consumption and feed-in contracts are configured separately in the following steps.",
+        "data": {
+          "partner_name": "Contract partner:"
+        },
+        "submit": "Next"
+      },
+      "setup_contract_consumption": {
+        "title": "Consumption contract",
+        "description": "Enter the consumption contract. A previously selected existing contract is displayed with its saved values and reused unchanged. For each base price, energy price and advance payment, indicate whether the amount includes VAT.",
+        "data": {
+          "contract_name": "Contract name:",
+          "provider": "Provider:",
+          "contract_number": "Contract number:",
+          "contract_start": "Contract start:",
+          "billing_period_start": "Billing period start:",
+          "billing_period_months": "Billing period in months:",
+          "vat_rate": "VAT (%):",
+          "base_price_net": "Annual base price net:",
+          "purchase_price_net": "Consumption price net per kWh:",
+          "monthly_advance": "Monthly advance:"
+        },
+        "submit": "Next"
+      },
+      "setup_contract_feed_in": {
+        "title": "Feed-in contract",
+        "description": "Enter the feed-in contract. A previously selected existing contract is displayed with its saved values and reused unchanged. For each base price, feed-in rate and feed-in payment, indicate whether the amount includes VAT.",
+        "data": {
+          "contract_name": "Contract name:",
+          "provider": "Provider:",
+          "contract_number": "Contract number:",
+          "contract_start": "Contract start:",
+          "billing_period_start": "Billing period start:",
+          "billing_period_months": "Billing period in months:",
+          "vat_rate": "VAT (%):",
+          "base_price_net": "Annual base price net:",
+          "feed_in_price_net": "Feed-in compensation net per kWh:",
+          "feed_in_monthly_advance": "Monthly feed-in payment:"
+        },
+        "submit": "Next"
+      },
+      "setup_meter_mode": {
+        "title": "Physical meters",
+        "description": "One bidirectional meter can measure consumption and feed-in. Alternatively, configure two separate physical meters.",
+        "data": {
+          "meter_mode": "Meter arrangement:"
+        },
+        "submit": "Next"
+      },
+      "setup_meter": {
+        "title": "Configure meter",
+        "description": "Set the meter entities and opening readings. The meter-exchange preparation option was selected at the beginning of the wizard; end readings are requested here only when applicable. For a combined meter, configure both a meter reading and power entity for at least one direction.",
+        "data": {
+          "name": "Meter name:",
+          "meter_number": "Meter number:",
+          "consumption_entity": "Consumption meter reading entity:",
+          "previous_consumption_reading": "Consumption reading at billing start (kWh):",
+          "consumption_power_entity": "Current consumption power entity:",
+          "feed_in_entity": "Feed-in meter reading entity:",
+          "previous_feed_in_reading": "Feed-in reading at billing start (kWh):",
+          "feed_in_power_entity": "Current feed-in power entity:",
+          "feed_in_directions": "Feed-in compass directions:",
+          "exchange_end_consumption": "Final consumption reading (kWh):",
+          "exchange_end_consumption_manual": "Consumption final reading entered manually:",
+          "exchange_end_feed_in": "Final feed-in reading (kWh):",
+          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:"
+        },
+        "submit": "Next"
+      },
+      "setup_summary": {
+        "title": "Review setup",
+        "description": "Review the summary. No data has been saved until you select Finish.\n\n{summary}",
+        "data": {},
+        "submit": "Finish"
+      },
+      "vm_notice": {
+        "title": "Action unavailable",
+        "description": "The prerequisites are not met. Go back.",
+        "submit": "Back"
       }
     },
     "abort": {
       "already_configured": "VerbrauchsMonitor is already configured."
+    },
+    "error": {
+      "required_contract_identity": "Contract name and contract number are required.",
+      "required_meter_name": "Please enter a meter name.",
+      "invalid_reading": "Please enter a valid meter reading.",
+      "finish_required": "Please confirm the setup by selecting Finish.",
+      "invalid_partner_name": "The contract partner must contain letters and/or digits only (at least one character).",
+      "partner_required": "Enter a contract partner or select an existing one.",
+      "partner_transition_failed": "The next wizard step could not be opened. No data was saved. Check the Home Assistant log.",
+      "duplicate_meter_entity": "A meter entity is already assigned to another meter or direction. Each source entity may only be used once.",
+      "invalid_setup_direction": "Please select one of the three measurement-direction options.",
+      "setup_start_failed": "The meter wizard could not start. No existing data was changed. Check the Home Assistant log for the detailed exception.",
+      "invalid_tariff_input": "Enter a valid tariff with up to six decimal places (decimal comma or decimal point).",
+      "meter_entity_not_found": "The entity ID does not exist.",
+      "meter_entity_unit_invalid": "The source unit is incompatible with energy or power for this field.",
+      "complete_measurement_direction": "Configure a meter reading and power entity for at least one measurement direction.",
+      "power_requires_counter": "Select the corresponding meter reading entity."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "VerbrauchsMonitor management",
+        "title": "VerbrauchsMonitor - Configuration",
         "menu_options": {
           "contracts": "Contracts",
           "meters": "Meters",
-          "forecast": "Forecast & Reliability",
-          "settlement": "Billing",
+          "meter_exchange_menu": "Meter exchange",
           "billing": "Monthly advances & bookings",
+          "settlement": "Settlements",
+          "forecast": "Forecast & Reliability",
           "data_management": "Data management",
           "about": "About"
         }
       },
       "contracts": {
         "title": "Contracts",
-        "description": "Select, create or delete a contract. A wizard guides you through contract details when creating or editing.",
+        "description": "A wizard guides you through the contract details when creating or editing.",
         "data": {
-          "action": "Action",
-          "selected": "Select contract"
-        },
-        "data_description": {
-          "action": "Speichern oder ausgewählten Vertrag löschen."
+          "action": "Action:",
+          "selected": "Select contract:"
         },
         "submit": "Next"
       },
       "meters": {
-        "title": "Meter selection",
-        "description": "Create a meter: continue directly to the form. For edit or delete, the meter selector appears directly below the action.",
+        "title": "Electricity meter – Selection",
+        "description": "Electricity meter selection or data entry is shown in the next step.",
         "data": {
-          "action": "Action",
-          "selected": "Select meter"
+          "action": "Action:",
+          "selected": "Select electricity meter:"
         },
-        "data_description": {
-          "action": "Edit or delete the selected meter. With no selection, a new meter is created."
-        },
+        "data_description": {},
         "submit": "Next"
       },
       "billing": {
         "title": "Monthly advances & bookings",
-        "description": "Manage monthly advances and bookings.",
+        "description": "Manage monthly advances and bookings. {feedback}",
         "data": {
-          "action": "Action",
-          "selected": "Select booking"
+          "action": "Action:",
+          "selected": "Select booking:"
         },
         "menu_options": {
           "advance_change": "Change monthly advance",
           "advance_meter": "Edit monthly advances",
-          "billing_bookings": "Manage bookings"
+          "billing_bookings": "Manage bookings",
+          "billing_back": "Back to main menu",
+          "vm_back": "Back"
         }
       },
       "database": {
@@ -67,30 +166,38 @@
         "description": "{database_info}\n\n{feedback}",
         "menu_options": {
           "database_optimize": "Optimize database",
-          "database_reset": "Reset database"
+          "database_reset": "Reset database",
+          "database_back": "Back to data management",
+          "vm_back": "Back",
+          "database_backup": "Database backup"
         }
       },
       "about": {
         "title": "About VerbrauchsMonitor",
-        "description": "Version {version} – {stage}  \nRevision: {revision}  \nDeveloper: Muschelschubser26 & ChatGPT  \nSupport: [Support@gehtdoch.eu](mailto:Support@gehtdoch.eu)",
-        "data": {}
+        "description": "Version: {version}  \nRevision: {revision}  \nEnvironment: {stage}  \nDeveloper: Muschelschubser26 & ChatGPT  \nSupport: [Support@gehtdoch.eu](mailto:Support@gehtdoch.eu)",
+        "data": {},
+        "submit": "Back"
       },
       "meter_edit": {
         "title": "Configure meter",
-        "description": "Set meter data, its contract, and measurement entities. Each feed-in meter may be assigned multiple compass directions or no direction. New feed-in meters default to south. The selection is stored per meter and used by the feed-in forecast.",
+        "description": "Edit an active meter. Preparation and commissioning details are managed only in the separate meter exchange workflow.",
         "data": {
-          "name": "Meter name",
-          "meter_number": "Meter number",
-          "contract_id": "Assigned contract",
-          "consumption_entity": "Consumption meter reading entity",
-          "consumption_power_entity": "Current consumption power entity",
-          "previous_consumption_reading": "Consumption meter reading at billing start (kWh, decimal comma supported)",
-          "feed_in_entity": "Feed-in meter reading entity (optional)",
-          "feed_in_power_entity": "Current feed-in power entity (optional)",
-          "previous_feed_in_reading": "Feed-in meter reading at billing start (kWh, decimal comma supported)",
-          "outdoor_illuminance_entity": "Outdoor illuminance entity (optional)",
-          "feed_in_monthly_advance": "Monthly feed-in advance (actual payout €)",
-          "feed_in_directions": "Feed-in compass directions (multiple selection, optional)"
+          "name": "Meter name:",
+          "meter_number": "Meter number:",
+          "contract_id": "Assigned contract:",
+          "consumption_entity": "Consumption meter reading entity:",
+          "consumption_power_entity": "Current consumption power entity:",
+          "previous_consumption_reading": "Consumption meter reading at billing start (kWh, decimal comma supported):",
+          "feed_in_entity": "Feed-in meter reading entity (optional):",
+          "feed_in_power_entity": "Current feed-in power entity (optional):",
+          "previous_feed_in_reading": "Feed-in meter reading at billing start (kWh, decimal comma supported):",
+          "outdoor_illuminance_entity": "Outdoor illuminance entity (optional):",
+          "feed_in_monthly_advance": "Monthly feed-in advance (actual payout €):",
+          "feed_in_directions": "Feed-in compass directions (multiple selection, optional):",
+          "consumption_contract_id": "Consumption contract:",
+          "feed_in_contract_id": "Feed-in contract:",
+          "active_consumption_start_reading": "Consumption opening reading at meter exchange (kWh):",
+          "active_feed_in_start_reading": "Feed-in opening reading at meter exchange (kWh):"
         },
         "submit": "Finish"
       },
@@ -98,14 +205,14 @@
         "title": "Contract – Step 1 of 2",
         "description": "Enter the provider, contract name and contract number. Set the billing period start and duration.",
         "data": {
-          "provider": "Provider",
-          "name": "Contract name",
-          "contract_number": "Contract number",
-          "contract_start": "Contract start",
-          "contract_change_date": "Contract change date",
-          "billing_period_start": "Billing period start",
-          "billing_period_months": "Billing period duration (months)",
-          "contract_end": "Contract end"
+          "contract_switch_prepared": "Prepare for contract switch:",
+          "provider": "Provider:",
+          "name": "Contract name:",
+          "contract_number": "Contract number:",
+          "contract_start": "Contract start:",
+          "billing_period_start": "Billing period start:",
+          "billing_period_months": "Billing period duration (months):",
+          "contract_end": "Contract end:"
         },
         "submit": "Next"
       },
@@ -113,38 +220,44 @@
         "title": "Contract – Step 2 of 2",
         "description": "Set the billing areas and their prices. Finish saves the contract.",
         "data": {
-          "vat_rate": "VAT (%)",
-          "base_price_input": "Annual base price (€)",
-          "base_price_includes_vat": "Base price includes VAT",
-          "purchase_price_input": "Energy price (ct/kWh)",
-          "purchase_price_includes_vat": "Energy price includes VAT",
-          "monthly_advance_input": "Monthly advance (€)",
-          "monthly_advance_includes_vat": "Advance includes VAT",
-          "primary_billing_type": "Primary billing area",
-          "feed_in_price_input": "Feed-in tariff (ct/kWh)",
-          "feed_in_price_includes_vat": "Feed-in tariff includes VAT"
+          "vat_rate": "VAT (%):",
+          "base_price_input": "Annual base price (€):",
+          "base_price_includes_vat": "Base prices include VAT:",
+          "purchase_price_input": "Energy price (ct/kWh):",
+          "purchase_price_includes_vat": "Energy prices include VAT:",
+          "monthly_advance_input": "Monthly advance (€):",
+          "monthly_advance_includes_vat": "Advance includes VAT:",
+          "primary_billing_type": "Primary billing area:",
+          "feed_in_price_input": "Feed-in tariff (ct/kWh):",
+          "feed_in_price_includes_vat": "Feed-in tariff includes VAT:",
+          "next_base_price_input": "Base price in the new billing period (€/year):",
+          "next_purchase_price_input": "Energy price in the new billing period (ct/kWh):"
         },
-        "submit": "Finish"
+        "submit": "Finish",
+        "data_description": {
+          "next_base_price_input": "Optional. Uses the same VAT setting as the current price.",
+          "next_purchase_price_input": "Optional. Uses the same VAT setting as the current price."
+        }
       },
       "booking_edit": {
         "title": "Create or edit payment",
         "description": "Assign the logical meter and billing direction first. Unresolved legacy bookings are excluded until assigned.",
         "data": {
-          "meter_id": "Logical meter",
-          "direction": "Billing direction",
-          "contract_id": "Associated contract",
-          "date": "Payment date",
-          "amount": "Amount in EUR",
-          "comment": "Comment (optional)",
-          "booking_type": "Payment type"
+          "meter_id": "Logical meter:",
+          "direction": "Billing direction:",
+          "contract_id": "Associated contract:",
+          "date": "Payment date:",
+          "amount": "Amount in EUR:",
+          "comment": "Comment (optional):",
+          "booking_type": "Payment type:"
         },
-        "submit": "Save"
+        "submit": "Save changes"
       },
       "meter_select": {
         "title": "Select meter",
-        "description": "Select the meter to edit or delete. The first meter is selected by default.",
+        "description": "Select an active meter or a prepared replacement.",
         "data": {
-          "selected": "Select meter"
+          "selected": "Select meter:"
         },
         "submit": "Next"
       },
@@ -152,8 +265,9 @@
         "title": "Additional values",
         "description": "Configure optional hub-wide measurements. Outdoor illuminance is independent of individual meters.",
         "data": {
-          "outdoor_illuminance_entity": "Outdoor illuminance entity (optional)"
-        }
+          "outdoor_illuminance_entity": "Outdoor illuminance entity (optional):"
+        },
+        "submit": "Save"
       },
       "database_status": {
         "title": "Database status",
@@ -169,15 +283,15 @@
       },
       "database_export": {
         "title": "Export database",
-        "description": "Export the database to www/verbrauchsmonitor.",
+        "description": "Exports the database outside the public www directory. Download is available only to administrators through an authenticated HTTP route.",
         "data": {},
         "submit": "Export"
       },
       "database_import": {
         "title": "Import database",
-        "description": "Enter a filename from www/verbrauchsmonitor. Existing data is backed up first.",
+        "description": "Imports a JSON file from the private config/verbrauchsmonitor/export directory. Existing data is backed up first.",
         "data": {
-          "filename": "Filename"
+          "filename": "Filename:"
         },
         "submit": "Import"
       },
@@ -189,26 +303,28 @@
       },
       "data_management": {
         "title": "Data management",
-        "description": "Choose between reset functions, Recorder entities and database administration.",
         "menu_options": {
           "reset_data": "Reset individual data areas",
           "recorder_entities": "Recorder entities used",
-          "database": "Database administration"
+          "database": "Database administration",
+          "period_reset_history": "Reset history",
+          "data_management_back": "Back to main menu",
+          "vm_back": "Back"
         }
       },
       "data_management_confirm": {
         "title": "Confirm reset",
-        "description": "Selected scopes: {scopes}. The database file is backed up before reset. Explicitly confirm the action. Affected period values: {periods}. Detected dependencies: {dependencies}.",
+        "description": "**Warning:** the selected changes cannot simply be undone. Check the affected areas before confirming.\n\n{details}",
         "data": {
-          "confirm": "I confirm resetting the selected scopes"
+          "confirm": "I confirm resetting the selected scopes:"
         },
         "submit": "Reset"
       },
       "contract_select": {
         "title": "Select contract",
-        "description": "Select the contract for the previously selected action. The action is retained.",
+        "description": "{action_description}",
         "data": {
-          "selected": "Contract"
+          "selected": "Contract:"
         },
         "error": {
           "select_contract": "Please select a contract."
@@ -219,27 +335,41 @@
         "title": "Confirm contract deletion",
         "description": "Do you really want to delete the selected contract?",
         "data": {
-          "confirm": "Confirm deletion"
-        }
+          "confirm": "Confirm deletion:"
+        },
+        "submit": "Delete"
       },
       "database_reset_confirm": {
         "title": "Confirm database reset",
-        "description": "A backup of the database file will be created before resetting. This removes the current database.",
+        "description": "**Warning:** a database backup is required before resetting. Stored readings, bookings and settlements will be cleared. Reader profiles and Home Assistant configuration remain. Configured meters and contracts can be projected again on reload.",
         "data": {
-          "confirm": "I confirm resetting the database"
+          "confirm": "I confirm resetting the database:"
         },
-        "submit": "Reset"
+        "submit": "Finish"
       },
       "forecast": {
         "title": "Configure Forecast & Reliability",
-        "description": "Enable forecasts independently for each meter reading. Consumption and feed-in are modelled separately. The astronomical season and solar position are calculated locally from the Home Assistant location.\\n\\n---\\n\\nEntities for higher reliability:\\n\\nThe following five weather and environmental entities are optional. Suitable readings are included in reliability assessment according to availability and freshness. Missing or unavailable entities never block forecasts.",
+        "description": "Enable forecasts independently for each meter reading. Consumption and feed-in are modelled separately. The astronomical season and solar position are calculated locally from the Home Assistant location.\n\n---\n\nEntities for higher reliability:\n\nThe following five weather and environmental entities are optional. Suitable readings are included in reliability assessment according to availability and freshness. Missing or unavailable entities never block forecasts. Sensors, number entities and input-number helpers can be selected. For entities without a unit, use the expected unit (°C, lx, degrees, mm, %). Select the accumulated precipitation for today, not a lifetime total or precipitation forecast.",
         "data": {
-          "enabled_forecasts": "Enable forecasts:",
-          "outdoor_temperature_entity": "Outdoor temperature",
-          "outdoor_illuminance_entity": "Outdoor brightness",
-          "outdoor_wind_direction_entity": "Wind direction",
-          "daily_precipitation_entity": "Precipitation (today)",
-          "outdoor_humidity_entity": "Humidity"
+          "enabled_forecasts": "Enable forecasts for the following meter readings:",
+          "outdoor_temperature_entity": "Outdoor temperature:",
+          "outdoor_illuminance_entity": "Outdoor brightness:",
+          "outdoor_wind_direction_entity": "Wind direction:",
+          "daily_precipitation_entity": "Precipitation (today):",
+          "outdoor_humidity_entity": "Humidity:"
+        },
+        "submit": "Save"
+      },
+      "forecast_single": {
+        "title": "Configure Forecast & Reliability",
+        "description": "Enable forecasts independently for each meter reading. Consumption and feed-in are modelled separately. The astronomical season and solar position are calculated locally from the Home Assistant location.\n\n---\n\nEntities for higher reliability:\n\nThe following five weather and environmental entities are optional. Suitable readings are included in reliability assessment according to availability and freshness. Missing or unavailable entities never block forecasts. Sensors, number entities and input-number helpers can be selected. For entities without a unit, use the expected unit (°C, lx, degrees, mm, %). Select the accumulated precipitation for today, not a lifetime total or precipitation forecast.",
+        "data": {
+          "enabled_forecasts": "Enable forecast for the following meter reading:",
+          "outdoor_temperature_entity": "Outdoor temperature:",
+          "outdoor_illuminance_entity": "Outdoor brightness:",
+          "outdoor_wind_direction_entity": "Wind direction:",
+          "daily_precipitation_entity": "Precipitation (today):",
+          "outdoor_humidity_entity": "Humidity:"
         },
         "submit": "Save"
       },
@@ -247,44 +377,47 @@
         "title": "Select electricity meter",
         "description": "Select the electricity meter whose monthly advances you want to edit.",
         "data": {
-          "meter_id": "Electricity meter"
-        }
+          "meter_id": "Electricity meter:"
+        },
+        "submit": "Next"
       },
       "advance_direction": {
         "title": "Select billing direction",
         "data": {
-          "direction": "Billing direction"
-        }
+          "direction": "Billing direction:"
+        },
+        "submit": "Next"
       },
       "advance_months": {
         "title": "Edit monthly advances",
         "description": "Months are shown from the billing period start through the current month. Future months are not shown.",
-        "data": {}
+        "data": {},
+        "submit": "Finish"
       },
       "billing_bookings": {
         "title": "Manage bookings",
-        "description": "Select, edit or delete existing bookings, or create a new booking.",
+        "description": "First choose which action you want to perform. The following fields will depend on your selection.",
         "data": {
-          "action": "Action",
-          "selected": "Select booking"
-        }
+          "action": "Action:"
+        },
+        "submit": "Next"
       },
       "forecast_reset_select": {
         "title": "Reset forecasts",
         "description": "Select the meter readings and directions whose forecasts should be reset. All configured meter readings are listed.",
         "data": {
-          "selected_forecasts": "Forecasts to reset"
-        }
+          "selected_forecasts": "Forecasts to reset:"
+        },
+        "submit": "Next"
       },
       "reset_data": {
         "title": "Reset individual data areas",
-        "description": "Choose between individual reset functions and database administration.",
+        "description": "Choose the areas you want to reset. You will be asked to confirm before resetting.",
         "data": {
-          "contracts": "Reset contracts",
-          "meters": "Reset meters",
-          "billing": "Reset billing",
-          "forecasts": "Reset forecasts",
-          "periods": "Reset period values"
+          "contracts": "Reset contracts:",
+          "meters": "Reset meters:",
+          "forecasts": "Reset forecasts:",
+          "periods": "Reset period values:"
         },
         "submit": "Next"
       },
@@ -292,7 +425,7 @@
         "title": "Feed-in compass directions",
         "description": "Choose any combination of compass directions for this feed-in meter, or leave the selection empty. New feed-in meters default to south.",
         "data": {
-          "feed_in_directions": "Compass directions (optional, multiple selection)"
+          "feed_in_directions": "Compass directions (optional, multiple selection):"
         },
         "submit": "Save"
       },
@@ -300,70 +433,504 @@
         "title": "Select electricity meter",
         "description": "Select the electricity meter whose monthly advance you want to change.",
         "data": {
-          "meter_id": "Electricity meter"
-        }
+          "meter_id": "Electricity meter:"
+        },
+        "submit": "Next"
       },
       "advance_change_direction": {
         "title": "Select billing area",
         "data": {
-          "direction": "Billing area"
-        }
+          "direction": "Billing area:"
+        },
+        "submit": "Next"
       },
       "advance_change_value": {
         "title": "Change monthly advance",
         "description": "{current_advance}\n{scheduled_advance}\n{save_notice}\n\nSelect a future month (no earlier than next month) and enter the new amount. The new amount applies from that month until the end of the billing period. The current month cannot be changed.",
         "data": {
-          "effective_month": "New advance from",
-          "amount": "New monthly advance (€)"
-        }
+          "effective_month": "New advance from:",
+          "amount": "New monthly advance (€):"
+        },
+        "submit": "Finish"
       },
       "recorder_entities": {
         "title": "Recorder entities used",
         "description": "Choose the required YAML format.",
         "menu_options": {
           "recorder_entities_plain": "Entities for recorder.yaml",
-          "recorder_entities_include": "Entities for filename.yaml (include)"
+          "recorder_entities_include": "Entities for filename.yaml (include)",
+          "recorder_entities_back": "Back to data management",
+          "vm_back": "Back"
         }
       },
       "recorder_entities_plain": {
         "title": "Entities for recorder.yaml",
         "description": "Entities without leading indentation. Select and copy the content.",
         "data": {
-          "entities": "Recorder entities"
-        }
+          "entities": "Recorder entities:"
+        },
+        "submit": "Back"
       },
       "recorder_entities_include": {
         "title": "Entities for filename.yaml",
         "description": "Entities indented by two spaces for include. Select and copy the content.",
         "data": {
-          "entities": "Recorder entities"
-        }
+          "entities": "Recorder entities:"
+        },
+        "submit": "Back"
       },
       "settlement": {
-        "title": "Billing",
+        "title": "Settlements",
         "menu_options": {
           "settlement_create": "Create bill",
-          "settlement_view": "View bills"
+          "settlement_view": "View bills",
+          "settlement_delete": "Delete settlements",
+          "automatic_settlement": "Automatic settlement",
+          "settlement_back": "Back to main menu",
+          "vm_back": "Back"
         }
       },
       "settlement_create": {
-        "title": "Create bill",
-        "description": "The bill creation workflow opens here.",
-        "data": {},
-        "submit": "OK"
+        "title": "Create settlement",
+        "description": "Select the contract for the new settlement.",
+        "data": {
+          "contract_id": "Contract:"
+        },
+        "submit": "Next"
       },
       "settlement_view": {
-        "title": "View bills",
-        "description": "The overview of existing bills opens here.",
-        "data": {},
-        "submit": "OK"
+        "title": "View settlement",
+        "description": "Select a stored settlement. Its stored source data is displayed unchanged.",
+        "data": {
+          "settlement_id": "Settlement:"
+        },
+        "submit": "Open settlement"
       },
       "period_reset_select": {
         "title": "Reset period values",
         "description": "Select the required meters and energy directions. For each selection, day, week, month and year are reset together to the same current source-meter reading. Historical billing and meter-change records are preserved.",
         "data": {
-          "selected_periods": "Meters and directions to reset"
+          "selected_periods": "Meters and directions to reset:"
+        },
+        "submit": "Next"
+      },
+      "meter_exchange": {
+        "title": "Meter exchange",
+        "description": "Assign a prepared replacement meter to an active meter.",
+        "data": {
+          "new_meter_id": "Prepared replacement meter:",
+          "old_meter_id": "Active meter to replace:",
+          "exchange_datetime": "Date and time of physical exchange (YYYY-MM-DD HH:MM):"
+        },
+        "submit": "Next"
+      },
+      "meter_exchange_preview": {
+        "title": "Review meter exchange",
+        "description": "{preview}\n\nCheck all details. Select Next to proceed to the final confirmation.",
+        "data": {
+          "confirm_preview": "Details reviewed – continue to final confirmation:"
+        },
+        "submit": "Next"
+      },
+      "meter_exchange_confirm": {
+        "title": "Finalize meter exchange",
+        "description": "The exchange is saved only after this explicit confirmation. If relevant data changed in the meantime, the operation is aborted.",
+        "data": {
+          "confirm_exchange": "I explicitly confirm the meter exchange:"
+        },
+        "submit": "Perform meter exchange"
+      },
+      "setup_wizard": {
+        "title": "Create electricity meter",
+        "description": "What would you like to configure?",
+        "data": {
+          "setup_action": "Action:"
+        },
+        "submit": "Next"
+      },
+      "setup_partner": {
+        "title": "Contract partner",
+        "description": "Enter the contract partner. Contract details are then entered for the selected measurement direction.",
+        "data": {
+          "partner_name": "Contract partner:",
+          "existing_partner_id": "Use existing contract partner:"
+        },
+        "submit": "Next"
+      },
+      "setup_contract_consumption": {
+        "title": "Consumption contract",
+        "description": "Enter the consumption contract. A previously selected existing contract is displayed with its saved values and reused unchanged. For each base price, energy price and advance payment, indicate whether the amount includes VAT.",
+        "data": {
+          "contract_name": "Contract name:",
+          "provider": "Provider:",
+          "contract_number": "Contract number:",
+          "contract_start": "Contract start:",
+          "billing_period_start": "Billing period start:",
+          "billing_period_months": "Billing period in months:",
+          "vat_rate": "VAT (%):",
+          "base_price_net": "Annual base price:",
+          "purchase_price_net": "Energy price per kWh:",
+          "monthly_advance": "Monthly advance:",
+          "base_price_includes_vat": "Base price includes VAT:",
+          "purchase_price_includes_vat": "Energy price includes VAT:",
+          "monthly_advance_includes_vat": "Advance includes VAT:"
+        },
+        "submit": "Next"
+      },
+      "setup_contract_feed_in": {
+        "title": "Feed-in contract",
+        "description": "Enter the feed-in contract. A previously selected existing contract is displayed with its saved values and reused unchanged. For each base price, feed-in rate and feed-in payment, indicate whether the amount includes VAT.",
+        "data": {
+          "contract_name": "Contract name:",
+          "provider": "Provider:",
+          "contract_number": "Contract number:",
+          "contract_start": "Contract start:",
+          "billing_period_start": "Billing period start:",
+          "billing_period_months": "Billing period in months:",
+          "vat_rate": "VAT (%):",
+          "base_price_net": "Annual base price:",
+          "feed_in_price_net": "Feed-in remuneration per kWh:",
+          "feed_in_monthly_advance": "Monthly feed-in payment:",
+          "base_price_includes_vat": "Base price includes VAT:",
+          "feed_in_price_includes_vat": "Feed-in remuneration includes VAT:",
+          "monthly_advance_includes_vat": "Feed-in payment includes VAT:"
+        },
+        "submit": "Next"
+      },
+      "setup_meter_mode": {
+        "title": "Physical meters",
+        "description": "One bidirectional meter can measure consumption and feed-in. Alternatively, configure two separate physical meters.",
+        "data": {
+          "meter_mode": "Meter arrangement:"
+        },
+        "submit": "Next"
+      },
+      "setup_meter": {
+        "title": "Configure meter",
+        "description": "Set the meter entities and opening readings. The meter-exchange preparation option was selected at the beginning of the wizard; end readings are requested here only when applicable. For a combined meter, configure both a meter reading and power entity for at least one direction.",
+        "data": {
+          "name": "Meter name:",
+          "meter_number": "Meter number:",
+          "consumption_entity": "Consumption meter reading entity:",
+          "previous_consumption_reading": "Consumption reading at billing start (kWh):",
+          "consumption_power_entity": "Current consumption power entity:",
+          "feed_in_entity": "Feed-in meter reading entity:",
+          "previous_feed_in_reading": "Feed-in reading at billing start (kWh):",
+          "feed_in_power_entity": "Current feed-in power entity:",
+          "feed_in_directions": "Feed-in compass directions:",
+          "exchange_end_consumption": "Final consumption reading (kWh):",
+          "exchange_end_consumption_manual": "Consumption final reading entered manually:",
+          "exchange_end_feed_in": "Final feed-in reading (kWh):",
+          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:"
+        },
+        "submit": "Next"
+      },
+      "setup_summary": {
+        "title": "Review setup",
+        "description": "Review the summary. No data has been saved until you select Finish.\n\n{summary}",
+        "data": {},
+        "submit": "Finish"
+      },
+      "period_reset_history": {
+        "title": "Reset history",
+        "description": "Shows recent resets per meter and measurement direction, including timestamp, shared baseline reading and status. This information is read-only.",
+        "data": {
+          "history": "Reset history:"
+        },
+        "submit": "Back"
+      },
+      "setup_wizard_contracts": {
+        "title": "Select contracts",
+        "description": "Selected measurement direction: {directions}.  \nSelect only the existing contracts relevant to this choice. If a required contract is missing, create it under “Contract data” first and restart the wizard.",
+        "data": {
+          "existing_consumption_contract_id": "Consumption contract:",
+          "existing_feed_in_contract_id": "Feed-in contract:"
+        },
+        "submit": "Next"
+      },
+      "meter_exchange_config": {
+        "title": "Commission replacement meter",
+        "description": "Enter the opening readings of the new meter and the closing readings of the old meter. The old meter remains active until you confirm.",
+        "data": {
+          "new_previous_consumption_reading": "Initial consumption reading (kWh):",
+          "old_consumption_end_reading": "Closing reading of old consumption meter (kWh):",
+          "new_previous_feed_in_reading": "Initial feed-in reading (kWh):",
+          "old_feed_in_end_reading": "Closing reading of old feed-in meter (kWh):"
+        },
+        "submit": "Create preview"
+      },
+      "settlement_view_result": {
+        "title": "Stored settlement",
+        "description": "{details}",
+        "data": {},
+        "submit": "Back"
+      },
+      "settlement_delete": {
+        "title": "Delete settlements",
+        "description": "Select one or more stored settlements.",
+        "data": {
+          "settlement_ids": "Settlements to delete:"
+        },
+        "submit": "Next"
+      },
+      "settlement_delete_confirm": {
+        "title": "Confirm deletion",
+        "description": "The following settlements will be deleted:\n\n{selected}",
+        "data": {
+          "confirm": "Confirm deletion:"
+        },
+        "submit": "Delete"
+      },
+      "setup_exchange_predecessor": {
+        "title": "Prepare meter exchange",
+        "description": "Select the active predecessor meter.  \nAutomatically assigned meter number: **{replacement_number}**",
+        "data": {
+          "replacement_for_meter_id": "Active meter to be replaced:"
+        },
+        "submit": "Create meter"
+      },
+      "booking_select": {
+        "title": "Select booking",
+        "description": "Select the booking to edit or delete.",
+        "data": {
+          "selected": "Select booking:"
+        },
+        "submit": "Next"
+      },
+      "booking_delete_confirm": {
+        "title": "Delete booking",
+        "description": "Do you really want to delete this booking?\n{booking}",
+        "data": {
+          "confirm": "I confirm the deletion:"
+        },
+        "submit": "Delete booking"
+      },
+      "settlement_create_period": {
+        "title": "Settlement type",
+        "description": "Previous billing period (annual): {annual}\n\nCurrent billing period (interim): {interim}",
+        "data": {
+          "settlement_type": "Settlement type:"
+        },
+        "submit": "Next"
+      },
+      "meter_delete_confirm": {
+        "title": "Confirm meter deletion",
+        "description": "Do you really want to delete the following {meter_status} meter?\n{meter}",
+        "data": {
+          "confirm": "I confirm deleting this meter:"
+        },
+        "submit": "Delete"
+      },
+      "settlement_create_confirm": {
+        "title": "Annual settlement",
+        "description": "Previous billing period: {period}. Finish to archive the available source data.",
+        "data": {},
+        "submit": "Next"
+      },
+      "settlement_create_interim": {
+        "title": "Interim settlement",
+        "description": "Current billing period: {period}. Select a cutoff up to today. Finish to archive the available source data.",
+        "data": {
+          "period_end": "Cutoff date:"
+        },
+        "submit": "Next"
+      },
+      "settlement_readings": {
+        "title": "Confirm meter readings",
+        "description": "**{meter}** ({position} of {total}) · {start} to {end}.{changes}",
+        "data": {
+          "consumption_opening": "Consumption – Opening reading (kWh):",
+          "consumption_current": "Consumption – Current reading (kWh):",
+          "consumption_closing": "Consumption – Closing reading (kWh):",
+          "consumption_changes": "Consumption – Tariff-change readings (kWh):",
+          "feed_in_opening": "Feed-in – Opening reading (kWh):",
+          "feed_in_current": "Feed-in – Current reading (kWh):",
+          "feed_in_closing": "Feed-in – Closing reading (kWh):",
+          "feed_in_changes": "Feed-in – Tariff-change readings (kWh):"
+        },
+        "submit": "Create and open settlement"
+      },
+      "settlement_readings_next": {
+        "title": "Confirm meter readings",
+        "description": "**{meter}** ({position} of {total}) · {start} to {end}.{changes}",
+        "data": {
+          "consumption_opening": "Consumption – Opening reading (kWh):",
+          "consumption_current": "Consumption – Current reading (kWh):",
+          "consumption_closing": "Consumption – Closing reading (kWh):",
+          "consumption_changes": "Consumption – Tariff-change readings (kWh):",
+          "feed_in_opening": "Feed-in – Opening reading (kWh):",
+          "feed_in_current": "Feed-in – Current reading (kWh):",
+          "feed_in_closing": "Feed-in – Closing reading (kWh):",
+          "feed_in_changes": "Feed-in – Tariff-change readings (kWh):"
+        },
+        "submit": "Next"
+      },
+      "meter_exchange_unavailable": {
+        "title": "Meter exchange",
+        "description": "At least one compatible prepared replacement and active meter are required.",
+        "submit": "Back"
+      },
+      "vm_notice": {
+        "title": "Action unavailable",
+        "description": "The prerequisites are not met. Go back.",
+        "submit": "Back"
+      },
+      "setup_wizard_directions": {
+        "title": "Measurement directions",
+        "description": "Choose the directions for the new logical meter.",
+        "data": {
+          "directions": "Measurement directions:"
+        },
+        "submit": "Next"
+      },
+      "meter_delete_success": {
+        "title": "Meter successfully deleted",
+        "description": "Meter successfully deleted",
+        "data": {},
+        "submit": "OK"
+      },
+      "contract_delete_success": {
+        "title": "Contract successfully deleted",
+        "description": "Contract successfully deleted",
+        "data": {},
+        "submit": "OK"
+      },
+      "data_reset_success": {
+        "title": "Reset successful",
+        "description": "Selected data areas successfully reset.",
+        "data": {},
+        "submit": "OK"
+      },
+      "automatic_settlement": {
+        "title": "Automatic settlement",
+        "description": "VerbrauchsMonitor automatically creates and archives settlements at the end of each billing period. The required billing data is checked for completeness and validity 30, 7 and 1 day before expiry. At the end of the billing period, the relevant meter readings are saved and carried forward into the new billing period. If required data is missing, a time-limited automatic retry is performed. If the missing data cannot be retrieved, automatic checks stop. A persistent Home Assistant notification explains the cause and required action. Completed settlements remain unchanged.",
+        "submit": "Back"
+      },
+      "database_backup": {
+        "title": "Database backup",
+        "menu_options": {
+          "database_backup_create": "Create database backup",
+          "database_backup_delete": "Delete database backup",
+          "database_backup_back": "Back",
+          "vm_back": "Back"
         }
+      },
+      "database_backup_create": {
+        "title": "Create database backup",
+        "description": "The database is optimized and saved as a numbered backup.",
+        "submit": "Finish"
+      },
+      "database_backup_delete": {
+        "title": "Delete database backup",
+        "description": "Choose the backup you want to delete.",
+        "data": {
+          "backup": "Database backup:"
+        },
+        "submit": "Next"
+      },
+      "database_backup_empty": {
+        "title": "Delete database backup",
+        "description": "There are no manual backups.",
+        "submit": "OK"
+      },
+      "database_backup_delete_confirm": {
+        "title": "Confirm backup deletion",
+        "description": "Do you really want to delete this database backup?\n\n**{backup}**",
+        "data": {
+          "confirm": "I confirm deleting the backup:"
+        },
+        "submit": "Delete"
+      },
+      "database_backup_success": {
+        "title": "Backup created",
+        "description": "The database was optimized and backed up successfully.\n\n**Backup file:** {backup}\n\n**Integrity check:** OK",
+        "submit": "OK"
+      },
+      "database_backup_delete_success": {
+        "title": "Backup deleted",
+        "description": "The backup was deleted:\n\n**{backup}**",
+        "submit": "OK"
+      },
+      "setup_exchange_success": {
+        "title": "Meter created successfully",
+        "description": "Meter {replacement_number} was successfully created and prepared for exchange.",
+        "submit": "Next"
+      },
+      "contract_save_success": {
+        "title": "Contract saved",
+        "description": "The contract was saved successfully.",
+        "submit": "Finish"
+      },
+      "meter_exchange_success": {
+        "title": "Meter exchange completed",
+        "description": "The exchange was saved and the database projection verified.",
+        "submit": "OK"
+      },
+      "meter_exchange_menu": {
+        "title": "Meter exchange",
+        "menu_options": {
+          "meter_exchange": "Perform meter exchange",
+          "reading_correction_select": "Correct meter readings",
+          "vm_back": "Back"
+        }
+      },
+      "reading_correction_select": {
+        "title": "Correct meter readings – step 1 of 3",
+        "description": "Select a completed meter exchange.",
+        "data": {
+          "exchange": "Completed meter exchange:"
+        },
+        "submit": "Next"
+      },
+      "reading_correction_empty": {
+        "title": "No correctable meter exchanges",
+        "description": "There is no completed exchange with unambiguously assigned physical meter segments.",
+        "submit": "Back"
+      },
+      "reading_correction_edit": {
+        "title": "Correct meter readings – step 2 of 3",
+        "description": "**{meter}** – {date}\n\nOld meter: {old}\n\nNew meter: {new}\n\nThe billing opening is a logical reference, not necessarily the physical installation reading.\n\n{anchors}\n\nEnter actual corrections only. Previously saved settlements remain unchanged.",
+        "data": {
+          "old_consumption_end": "Old meter final reading – Consumption (kWh):",
+          "new_consumption_start": "New meter opening reading – Consumption (kWh):",
+          "consumption_billing_start": "Current billing opening reading – Consumption (kWh):",
+          "consumption_historical_start": "Historical reference reading – Consumption (kWh):",
+          "old_feed_in_end": "Old meter final reading – Feed-in (kWh):",
+          "new_feed_in_start": "New meter opening reading – Feed-in (kWh):",
+          "feed_in_billing_start": "Current billing opening reading – Feed-in (kWh):",
+          "feed_in_historical_start": "Historical reference reading – Feed-in (kWh):",
+          "reason": "Reason for correction:"
+        },
+        "submit": "Next"
+      },
+      "reading_correction_confirm": {
+        "title": "Review meter reading correction – step 3 of 3",
+        "description": "{preview}\n\nThe correction is permanently audited. New settlements use the corrected readings. Existing settlement archives and raw measurement data remain unchanged.",
+        "data": {
+          "confirm_correction": "Readings reviewed – confirm correction:"
+        },
+        "submit": "Save correction"
+      },
+      "reading_correction_success": {
+        "title": "Meter readings corrected",
+        "description": "The correction was saved durably and the database assignment was verified.",
+        "submit": "Next"
+      },
+      "booking_select_delete": {
+        "title": "Delete booking",
+        "description": "Select the booking to delete.",
+        "data": {
+          "selected": "Booking to delete:"
+        },
+        "submit": "Next"
+      },
+      "booking_select_edit": {
+        "title": "Edit booking",
+        "description": "Select the booking to edit.",
+        "data": {
+          "selected": "Booking to edit:"
+        },
+        "submit": "Next"
       }
     },
     "error": {
@@ -373,15 +940,15 @@
       "invalid_contract": "The selected contract does not exist.",
       "select_contract": "Please select a contract first.",
       "required_identity": "Provider, contract name and contract number are required.",
+      "invalid_contract_start": "Enter a valid contract start date.",
       "no_meters": "No meter exists yet. Create a new meter first.",
       "invalid_reading": "Enter a valid meter reading. Use a comma for decimal places.",
-      "select_booking": "Select a booking first.",
+      "select_booking": "Please select an existing booking.",
       "invalid_amount": "Enter a valid amount. Decimal comma is supported.",
       "filename_required": "Enter a filename.",
       "database_error": "The database action failed.",
       "reset_select_at_least_one": "Select at least one scope.",
-      "reset_contracts_require_meters": "Contracts can only be reset together with meters.",
-      "reset_confirmation_required": "Enable the confirmation checkbox.",
+      "reset_confirmation_required": "Please activate the safety confirmation.",
       "contract_flow_internal_error": "Internal error while moving to the next contract step. The existing contract was not changed; see Home Assistant logs for details.",
       "invalid_tariff": "Enter a valid price with no more than six decimal places.",
       "invalid_assignment": "Meter, contract and billing direction must match.",
@@ -391,11 +958,67 @@
       "save_failed": "The booking could not be saved. Please check the system log and database status.",
       "reset_no_period_sources": "No eligible meters with configured source entities.",
       "reset_period_source_unavailable": "At least one selected meter reading is unavailable. Nothing was reset.",
-      "reset_period_write_failed": "Period reset failed. Previous baselines were restored from the backup where a write had already occurred."
+      "reset_period_write_failed": "Period reset failed. Previous baselines were restored from the backup where a write had already occurred.",
+      "exchange_candidates_missing": "At least one prepared replacement and one active meter are required.",
+      "exchange_same_meter": "The replacement and old meter must be different.",
+      "exchange_invalid_datetime": "Enter the date and time in ISO format.",
+      "exchange_invalid_selection": "The meter selection is no longer valid. Start again.",
+      "exchange_reading_unavailable": "Enter the valid closing reading of the old meter.",
+      "select_existing_partner": "Please select a valid contract partner.",
+      "select_existing_contract": "Please select a valid contract for this measurement direction.",
+      "invalid_partner_name": "The contract partner must contain letters and/or digits only (at least one character).",
+      "partner_required": "Enter a contract partner or select an existing one.",
+      "partner_transition_failed": "The next wizard step could not be opened. No data was saved. Check the Home Assistant log.",
+      "invalid_setup_direction": "Please select one of the three measurement-direction options.",
+      "setup_start_failed": "The meter wizard could not start. No existing data was changed. Check the Home Assistant log for the detailed exception.",
+      "duplicate_meter_entity": "A meter entity is already assigned to another meter or direction. Each source entity may only be used once.",
+      "no_matching_contracts": "No contract exists yet for the selected measurement direction. Please create a matching contract under “Contract data” first, then restart the wizard.",
+      "exchange_invalid_commissioning": "Enter valid opening and closing readings for each direction. The closing reading must not be below the old meter’s opening reading.",
+      "invalid_period": "The settlement period is invalid.",
+      "contract_not_found": "The selected contract could not be found.",
+      "select_settlement": "Select at least one settlement.",
+      "exchange_predecessor_required": "An active predecessor meter must be selected for a prepared meter exchange.",
+      "invalid_meter_action": "Please select a valid action.",
+      "no_active_meters": "No active meters are available for this action.",
+      "settlement_invalid_sources": "The readings, meter exchanges or tariffs do not support a complete settlement.",
+      "settlement_unexpected_error": "An unexpected error occurred while creating the settlement. Check the system log.",
+      "settlement_saved_open_failed": "The settlement was saved, but could not be opened. Try again or open it from the settlement menu.",
+      "settlement_reading_required": "Enter a valid meter reading in kWh.",
+      "settlement_tariff_readings_required": "Enter a valid meter reading for each listed tariff change.",
+      "settlement_reading_decreased": "Meter readings cannot decrease without a meter replacement.",
+      "invalid_next_period_tariff": "Check the prices and the start of the next billing period.",
+      "meter_entity_not_found": "The entity ID does not exist.",
+      "meter_entity_unit_invalid": "The source unit is incompatible with energy or power for this field.",
+      "backup_selection_invalid": "Choose an existing backup.",
+      "reading_correction_invalid": "Enter valid, consistent meter readings and a reason. At least one value must change.",
+      "complete_measurement_direction": "Configure a meter reading and power entity for at least one measurement direction.",
+      "power_requires_counter": "Select the corresponding meter reading entity."
     },
     "abort": {
       "missing_billing_start": "No billing period start is configured for the selected meter.",
-      "no_current_billing_month": "The current month is outside the billing period."
+      "no_current_billing_month": "The current month is outside the billing period.",
+      "exchange_preview_stale": "Data changed since the preview. Prepare the meter exchange again.",
+      "exchange_cancelled": "Meter exchange cancelled.",
+      "exchange_invalid_datetime": "Invalid exchange timestamp.",
+      "exchange_date_conflict": "An exchange already exists for this date. Duplicate exchanges are not allowed.",
+      "exchange_database_error": "Historical meter segments could not be saved completely. The active meter was not changed.",
+      "no_contracts": "No contracts are configured.",
+      "no_settlements": "No stored settlements are available.",
+      "settlement_not_found": "The selected settlement could not be found.",
+      "no_bookings": "There are no bookings.",
+      "settlement_no_meters": "No meter directions are assigned to this contract.",
+      "exchange_commit_failed": "The exchange could not be verified. Do not retry blindly; check the log and restart Home Assistant to recover the transaction.",
+      "settlement_invalid_sources": "The readings, meter exchanges or tariffs do not support a complete settlement."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "consumption_gross_price": {
+        "name": "Consumption gross unit price"
+      },
+      "feed_in_gross_price": {
+        "name": "Feed-in gross remuneration"
+      }
     }
   }
 }
