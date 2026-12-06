@@ -16,6 +16,7 @@ concurrency:
 jobs:
   quality:
     uses: ./.github/workflows/validate.yml
+
   release:
     needs: quality
     permissions:
@@ -23,12 +24,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Refuse to overwrite an existing release
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check_release_target.py
+
       - name: Build project and HACS archives
         run: python3 scripts/build_release.py --tag "$GITHUB_REF_NAME"
+
       - name: Determine release title
         id: title
         shell: bash
@@ -36,8 +40,9 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
             printf 'name=VerbrauchsMonitor %s Beta %s\n' "${GITHUB_REF_NAME%-beta.*}" "${GITHUB_REF_NAME##*.}" >> "$GITHUB_OUTPUT"
           else
-            printf 'name=VerbrauchsMonitor %s Prod 1\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            printf 'name=VerbrauchsMonitor %s Prod\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           fi
+
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/HA-Integration-VerbrauchsMonitor-*.zip
@@ -48,6 +53,7 @@ jobs:
           name: ${{ steps.title.outputs.name }}
           make_latest: ${{ !contains(github.ref_name, '-beta.') }}
           prerelease: ${{ contains(github.ref_name, '-beta.') }}
+
   downloads:
     needs: release
     permissions:
