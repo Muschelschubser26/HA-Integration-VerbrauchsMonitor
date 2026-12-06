@@ -351,7 +351,8 @@ def calculate_forecast(*, direction: str, current_reading, baseline_reading,
                        accrued_extra_charges=0, latitude=None, longitude=None,
                        local_timezone=None, feed_in_directions=None,
                        as_of: datetime | None = None, period_end_override: str | None = None,
-                       additional_payments=0, credits=0, corrections=0) -> dict:
+                       additional_payments=0, credits=0, corrections=0,
+                       actual_line=None, remaining_base_override=None) -> dict:
     """Return a full-period forecast, including all time and account adjustments.
 
     ``as_of`` is the exact local instant represented by the current meter
@@ -475,6 +476,11 @@ def calculate_forecast(*, direction: str, current_reading, baseline_reading,
         accrued_annual_base_price = pricing_module.accrued_annual_base_price
     projected_base_value = accrued_annual_base_price(annual_base_gross, start_dt, end_exclusive)
     accrued_base = accrued_annual_base_price(annual_base_gross, start_dt, min(as_of, end_exclusive))
+    if actual_line is not None:
+        accrued_energy_value = Decimal(str(actual_line["energy_amount"]))
+        accrued_base = Decimal(str(actual_line["base_amount"]))
+    if remaining_base_override is not None:
+        projected_base_value = accrued_base + Decimal(str(remaining_base_override))
     extra_charges_value = Decimal(str(accrued_extra_charges or 0)).quantize(CENT, rounding=ROUND_HALF_UP)
     if not extra_charges_value.is_finite() or extra_charges_value < 0:
         raise ValueError("Ungültige bereits angefallene Zusatzkosten")

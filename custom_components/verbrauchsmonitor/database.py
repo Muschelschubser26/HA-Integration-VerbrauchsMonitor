@@ -124,106 +124,126 @@ def _json_default(value):
     raise TypeError(f"Nicht JSON-serialisierbarer Datentyp: {type(value).__name__}")
 
 
+def prepare_backup_files(hass):
+    """Recover/checkpoint any WAL left after an unclean shutdown.
+
+    HA's async admission barrier has already drained every integration job.
+    Retain WAL and FULL durability for normal operation. No sidecar is
+    explicitly removed: SQLite alone owns the journal and its recovery.
+    """
+    path = database_path(hass)
+    with _DB_WRITE_LOCK:
+        if path.is_file() and path.with_name(path.name + "-wal").exists():
+            with closing(sqlite3.connect(path, timeout=5)) as connection:
+                busy, _, _ = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                if busy:
+                    raise sqlite3.OperationalError("VerbrauchsMonitor WAL checkpoint busy")
+
+
 def _connect(path: Path) -> sqlite3.Connection:
     """Open a configured SQLite connection and ensure the minimal schema exists."""
     path.parent.mkdir(parents=True, exist_ok=True)
     database_existed = path.is_file()
     connection = sqlite3.connect(path, timeout=30)
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA journal_mode = WAL")
-    connection.execute("PRAGMA synchronous = FULL")
-    current_version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if current_version == SQLITE_SCHEMA_VERSION:
-        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if {"vm_runtime_store", "vm_reader_profiles", "vm_state"} <= tables:
-            existing = dict(connection.execute("SELECT profile_id,version FROM vm_reader_profiles"))
-            if all(existing.get(profile["id"], 0) >= profile["version"] for profile in _builtin_reader_profiles()):
-                return connection
-    connection.execute(
-        "CREATE TABLE IF NOT EXISTS vm_state ("
-        "id INTEGER PRIMARY KEY CHECK (id = 1), "
-        "payload TEXT NOT NULL, updated_at TEXT NOT NULL)"
-    )
-    current_version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if current_version > SQLITE_SCHEMA_VERSION:
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA synchronous = FULL")
+        current_version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if current_version == SQLITE_SCHEMA_VERSION:
+            tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if {"vm_runtime_store", "vm_reader_profiles", "vm_state"} <= tables:
+                existing = dict(connection.execute("SELECT profile_id,version FROM vm_reader_profiles"))
+                if all(existing.get(profile["id"], 0) >= profile["version"] for profile in _builtin_reader_profiles()):
+                    return connection
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS vm_state ("
+            "id INTEGER PRIMARY KEY CHECK (id = 1), "
+            "payload TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        current_version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if current_version > SQLITE_SCHEMA_VERSION:
+            connection.close()
+            raise ValueError("SQLite-Datenbank wurde mit einer neueren Integration-Version erstellt")
+        if current_version < 2 and database_existed:
+            # Preserve the exact pre-migration database before changing even its
+            # schema-version marker. This backup is never replaced automatically.
+            migration_backup = path.with_name("verbrauchsmonitor-pre-r169-backup.db")
+            if not migration_backup.exists():
+                _create_backup(path, migration_backup)
+        if current_version < 1:
+            # R115: the original transactional snapshot is the compatibility
+            # source. It is intentionally retained during the staged migration.
+            connection.execute("PRAGMA user_version = 1")
+            current_version = 1
+        if current_version < 2:
+            # R169: introduce separated domain tables. Every table keeps the
+            # complete original record as JSON while exposing stable relationship
+            # columns for integrity checks and future indexed queries. The legacy
+            # snapshot remains available for rollback and portable export.
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS vm_contracts (
+                    record_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL DEFAULT '',
+                    payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vm_meters (
+                    record_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL DEFAULT '',
+                    contract_id TEXT REFERENCES vm_contracts(record_id) ON DELETE SET NULL,
+                    payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vm_bookings (
+                    record_id TEXT PRIMARY KEY,
+                    meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
+                    contract_id TEXT REFERENCES vm_contracts(record_id) ON DELETE SET NULL,
+                    direction TEXT, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vm_physical_meter_periods (
+                    record_id TEXT PRIMARY KEY,
+                    meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
+                    direction TEXT NOT NULL, installed_at TEXT, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vm_advance_rates (
+                    record_id TEXT PRIMARY KEY,
+                    meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
+                    contract_id TEXT REFERENCES vm_contracts(record_id) ON DELETE SET NULL,
+                    direction TEXT NOT NULL,
+                    effective_from TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vm_monthly_advances (
+                    record_id TEXT PRIMARY KEY,
+                    meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
+                    direction TEXT NOT NULL, month TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vm_migration_state (
+                    state_key TEXT PRIMARY KEY, payload TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_vm_meters_contract ON vm_meters(contract_id);
+                CREATE INDEX IF NOT EXISTS idx_vm_bookings_meter_direction ON vm_bookings(meter_id, direction);
+                CREATE INDEX IF NOT EXISTS idx_vm_periods_meter_direction ON vm_physical_meter_periods(meter_id, direction);
+                CREATE INDEX IF NOT EXISTS idx_vm_rates_lookup ON vm_advance_rates(meter_id, direction, effective_from);
+                CREATE INDEX IF NOT EXISTS idx_vm_monthly_lookup ON vm_monthly_advances(meter_id, direction, month);
+            """)
+            # Backfill atomically from the pre-existing snapshot. Re-running this
+            # migration is safe because the tables are rebuilt from that snapshot.
+            row = connection.execute("SELECT payload FROM vm_state WHERE id = 1").fetchone()
+            if row:
+                try:
+                    legacy_payload = json.loads(row[0])
+                except (TypeError, json.JSONDecodeError) as err:
+                    connection.close()
+                    raise ValueError("SQLite-Migration abgebrochen: bestehender Datenbestand ist ungültig") from err
+                _sync_domain_tables(connection, legacy_payload)
+            connection.execute("PRAGMA user_version = 2")
+        # R0236: additive, rollback-compatible profile catalog in the same DB.
+        # Never reset the catalog during ordinary financial snapshot writes.
+        _ensure_reader_profiles(connection)
+        # Additive table; older releases can still read the financial schema.
+        connection.execute("CREATE TABLE IF NOT EXISTS vm_runtime_store (store_key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        return connection
+    except BaseException:
         connection.close()
-        raise ValueError("SQLite-Datenbank wurde mit einer neueren Integration-Version erstellt")
-    if current_version < 2 and database_existed:
-        # Preserve the exact pre-migration database before changing even its
-        # schema-version marker. This backup is never replaced automatically.
-        migration_backup = path.with_name("verbrauchsmonitor-pre-r169-backup.db")
-        if not migration_backup.exists():
-            _create_backup(path, migration_backup)
-    if current_version < 1:
-        # R115: the original transactional snapshot is the compatibility
-        # source. It is intentionally retained during the staged migration.
-        connection.execute("PRAGMA user_version = 1")
-        current_version = 1
-    if current_version < 2:
-        # R169: introduce separated domain tables. Every table keeps the
-        # complete original record as JSON while exposing stable relationship
-        # columns for integrity checks and future indexed queries. The legacy
-        # snapshot remains available for rollback and portable export.
-        connection.executescript("""
-            CREATE TABLE IF NOT EXISTS vm_contracts (
-                record_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL DEFAULT '',
-                payload TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS vm_meters (
-                record_id TEXT PRIMARY KEY, entry_id TEXT NOT NULL DEFAULT '',
-                contract_id TEXT REFERENCES vm_contracts(record_id) ON DELETE SET NULL,
-                payload TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS vm_bookings (
-                record_id TEXT PRIMARY KEY,
-                meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
-                contract_id TEXT REFERENCES vm_contracts(record_id) ON DELETE SET NULL,
-                direction TEXT, payload TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS vm_physical_meter_periods (
-                record_id TEXT PRIMARY KEY,
-                meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
-                direction TEXT NOT NULL, installed_at TEXT, payload TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS vm_advance_rates (
-                record_id TEXT PRIMARY KEY,
-                meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
-                contract_id TEXT REFERENCES vm_contracts(record_id) ON DELETE SET NULL,
-                direction TEXT NOT NULL,
-                effective_from TEXT NOT NULL, payload TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS vm_monthly_advances (
-                record_id TEXT PRIMARY KEY,
-                meter_id TEXT REFERENCES vm_meters(record_id) ON DELETE SET NULL,
-                direction TEXT NOT NULL, month TEXT NOT NULL,
-                payload TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS vm_migration_state (
-                state_key TEXT PRIMARY KEY, payload TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_vm_meters_contract ON vm_meters(contract_id);
-            CREATE INDEX IF NOT EXISTS idx_vm_bookings_meter_direction ON vm_bookings(meter_id, direction);
-            CREATE INDEX IF NOT EXISTS idx_vm_periods_meter_direction ON vm_physical_meter_periods(meter_id, direction);
-            CREATE INDEX IF NOT EXISTS idx_vm_rates_lookup ON vm_advance_rates(meter_id, direction, effective_from);
-            CREATE INDEX IF NOT EXISTS idx_vm_monthly_lookup ON vm_monthly_advances(meter_id, direction, month);
-        """)
-        # Backfill atomically from the pre-existing snapshot. Re-running this
-        # migration is safe because the tables are rebuilt from that snapshot.
-        row = connection.execute("SELECT payload FROM vm_state WHERE id = 1").fetchone()
-        if row:
-            try:
-                legacy_payload = json.loads(row[0])
-            except (TypeError, json.JSONDecodeError) as err:
-                connection.close()
-                raise ValueError("SQLite-Migration abgebrochen: bestehender Datenbestand ist ungültig") from err
-            _sync_domain_tables(connection, legacy_payload)
-        connection.execute("PRAGMA user_version = 2")
-    # R0236: additive, rollback-compatible profile catalog in the same DB.
-    # Never reset the catalog during ordinary financial snapshot writes.
-    _ensure_reader_profiles(connection)
-    # Additive table; older releases can still read the financial schema.
-    connection.execute("CREATE TABLE IF NOT EXISTS vm_runtime_store (store_key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-    return connection
+        raise
 
 
 @lru_cache(maxsize=1)
@@ -549,10 +569,13 @@ def _create_backup(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
     temporary.unlink(missing_ok=True)
-    with closing(sqlite3.connect(source, timeout=30)) as source_connection:
-        with closing(sqlite3.connect(temporary, timeout=30)) as target_connection:
-            source_connection.backup(target_connection)
-    temporary.replace(target)
+    try:
+        with closing(sqlite3.connect(source, timeout=30)) as source_connection:
+            with closing(sqlite3.connect(temporary, timeout=30)) as target_connection:
+                source_connection.backup(target_connection)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _write(path: Path, data: dict, *, update_backup: bool = True) -> None:

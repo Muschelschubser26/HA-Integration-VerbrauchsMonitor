@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
+from .backup_gate import async_database_job
 from .const import DOMAIN, PLATFORMS
 from .frontend import async_register_card
 from .database import status as db_status, optimize as db_optimize, export_database, import_database, remove_legacy_public_export
@@ -31,7 +32,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up integration-wide resources."""
     await async_register_card(hass)
     try:
-        await hass.async_add_executor_job(remove_legacy_public_export, hass)
+        await async_database_job(hass, remove_legacy_public_export, hass)
     except OSError:
         _LOGGER.exception("VerbrauchsMonitor: Alter öffentlicher Datenbankexport konnte nicht entfernt werden")
     hass.http.register_view(DatabaseExportView())
@@ -40,18 +41,18 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async def handle_status(call):
         """Return the current local database status through the registered integration service."""
         entries = [entry for entry in hass.config_entries.async_entries(DOMAIN)]
-        return await hass.async_add_executor_job(db_status, hass, entries)
+        return await async_database_job(hass, db_status, hass, entries)
     async def handle_optimize(call):
         """Run the local database optimization operation in the executor."""
-        return await hass.async_add_executor_job(db_optimize, hass)
+        return await async_database_job(hass, db_optimize, hass)
     async def handle_export(call):
         """Export the integration database to the requested service response."""
-        filename = await hass.async_add_executor_job(export_database, hass)
+        filename = await async_database_job(hass, export_database, hass)
         return {"filename": filename, "download_url": "/api/verbrauchsmonitor/database/export"}
     async def handle_import(call: ServiceCall):
         """Validate and import a supplied database payload."""
         try:
-            result=await hass.async_add_executor_job(import_database, hass, call.data["filename"])
+            result=await async_database_job(hass, import_database, hass, call.data["filename"])
         except (OSError, ValueError, json.JSONDecodeError) as err:
             raise HomeAssistantError(f"Datenbankimport fehlgeschlagen: {err}") from err
         return result
@@ -418,7 +419,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .database import prepare_startup_ledger
     registry_elapsed = monotonic() - setup_started
     database_started = monotonic()
-    ledger = await hass.async_add_executor_job(
+    ledger = await async_database_job(hass, 
         prepare_startup_ledger, hass, entry, list(hass.config_entries.async_entries(DOMAIN)))
     database_elapsed = monotonic() - database_started
     # R169: keep contracts and logical meters in dedicated SQLite domain

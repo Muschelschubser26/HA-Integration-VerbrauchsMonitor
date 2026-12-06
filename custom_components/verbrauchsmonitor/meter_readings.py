@@ -5,6 +5,7 @@ Legacy untimestamped readings are deliberately not given invented timestamps.
 """
 from datetime import datetime, timedelta
 import sqlite3
+from .backup_gate import async_database_job
 from .measurement_validation import reading_from_state, parse_reading, latest_explicit_exchange, observation_after_exchange
 
 
@@ -74,7 +75,7 @@ async def historical_reading(hass, meter, direction, cutoff, *, max_age=timedelt
     age = cutoff - earliest
     try:
         from .database import runtime_store_get
-        _, payload = await hass.async_add_executor_job(runtime_store_get, hass, f"verbrauchsmonitor_daily_{meter['id']}_{direction}")
+        _, payload = await async_database_job(hass, runtime_store_get, hass, f"verbrauchsmonitor_daily_{meter['id']}_{direction}")
         candidates = []
         for key in ('last_valid_sample', 'prior_valid_sample'):
             sample = (payload or {}).get(key)
