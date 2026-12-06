@@ -45,7 +45,9 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/HA-Integration-VerbrauchsMonitor-*.zip
+          files: |
+            dist/HA-Integration-VerbrauchsMonitor-*.zip
+            dist/Integration-VerbrauchsMonitor-*.zip
           fail_on_unmatched_files: true
           overwrite_files: false
           body_path: RELEASE_NOTES.md
