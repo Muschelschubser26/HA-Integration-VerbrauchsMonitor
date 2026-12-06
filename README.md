@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.1-blue">
   <img alt="Home Assistant" src="https://img.shields.io/badge/Home%20Assistant-2026.11.1%2B-18BCF2">
   <img alt="License" src="https://img.shields.io/github/license/Muschelschubser26/HA-Integration-VerbrauchsMonitor">
 </p>
@@ -38,16 +38,16 @@ Der **VerbrauchsMonitor** ist eine Custom Integration für Home Assistant zur lo
 
 **Repository:** [Muschelschubser26/HA-Integration-VerbrauchsMonitor](https://github.com/Muschelschubser26/HA-Integration-VerbrauchsMonitor)  
 **Domain:** `verbrauchsmonitor`  
-**Revision:** `R0256`  
-**Version:** `0.1.0` (Prod)  
-**Release-Stand:** Revision `R0256`. Die wichtigsten Änderungen seit Prod 0.0.1 stehen in den [Release Notes](RELEASE_NOTES.md).
+**Revision `R0258`**  
+**Version:** `0.1.1` (Prod)  
+**Release-Stand:** Revision `R0258`. Die wichtigsten Änderungen seit Prod 0.1.0 stehen in den [Release Notes](RELEASE_NOTES.md).
 
 Die Verarbeitung und Speicherung erfolgen lokal in Home Assistant. Die Integration initiiert keine Cloud-Kommunikation und sendet keine Telemetrie. Automatisierte Tests und statische Prüfungen ersetzen keinen vollständigen Laufzeittest in einer realen Home-Assistant-Installation mit Recorder, Frontend und produktiven Daten.
 
 
 ## Entwicklungsstand
 
-Release-Basis: **Prod 0.1.0 – Revision R0256** (fachlich unveränderter R0255-Stand mit Validierungskorrekturen). Eine vollständige, chronologische Änderungshistorie befindet sich ausschließlich im [Changelog](CHANGELOG.md). Die [Release Notes](RELEASE_NOTES.md) fassen die wichtigsten Änderungen seit der vorherigen Prod-Version zusammen.
+Release-Basis: **Prod 0.1.0 – Revision R0256**. Prod-Paket mit Revision R0258 übernimmt den fachlich unveränderten Beta-Stand; siehe Freigabeprotokoll für offene externe Prüfungen. Eine vollständige, chronologische Änderungshistorie befindet sich ausschließlich im [Changelog](CHANGELOG.md). Die [Release Notes](RELEASE_NOTES.md) fassen die wichtigsten Änderungen seit der vorherigen Prod-Version zusammen.
 
 ## Funktionen
 
@@ -127,9 +127,9 @@ Details und Updatehinweise stehen in der [Installations- und Updateanleitung](do
 
 ### Prod-Release auf GitHub
 
-Der vorgesehene GitHub-Tag für R0256 lautet `0.1.0`. Der Release-Workflow prüft den
+Der vorgesehene Prod-Tag für R0258 lautet `0.1.1`. Der Release-Workflow prüft den
 Stand vor der Veröffentlichung und erstellt beide ZIPs. Das vollständige
-Projektarchiv `Integration-VerbrauchsMonitor-0.1.0-Prod-R0256.zip`
+Projektarchiv `Integration-VerbrauchsMonitor-0.1.1-Prod-R0258.zip`
 enthält Quellcode, Dokumentation und Regressionstests. HACS verwendet
 `HA-Integration-VerbrauchsMonitor-Prod.zip`, das ausschließlich den
 Integrationsordner enthält.
@@ -139,8 +139,8 @@ Der Workflow übernimmt `RELEASE_NOTES.md` als GitHub-Release-Beschreibung. HACS
 Die vollständige [Dokumentation herunterladen](docs/Dokumentation.zip) und lokal in einen Ordner entpacken; die in der README genannten Dateinamen und internen Links sind dort verfügbar. `docs/` enthält ausschließlich das Archiv. Im Ordner `tests/` ausschließlich `Regressionstests.zip` und `Protokolle.zip`. In einer separaten Entwicklungskopie zuerst `python scripts/unpack_tests.py` ausführen, anschließend `python -m pytest -q tests` sowie `node tests/period-card-render.cjs` und `node tests/contract-price-layout.mjs`. Nicht in der laufenden Home-Assistant-Installation entpacken.
 
 Lokal lassen sich beide Archive mit
-`python scripts/build_release.py --tag 0.1.0` erstellen.
-Ergebnisse und verbleibende Prüfungen stehen im [Prüfprotokoll für R0256](docs/Dokumentation.zip) (`RELEASE_PROD_0.1.0.md`).
+`python scripts/build_release.py --tag 0.1.1` erstellen.
+Ergebnisse und verbleibende Prüfungen stehen im [Prod-Freigabeprotokoll](docs/Dokumentation.zip) (`RELEASE_PROD_0.1.1.md`).
 
 ## Wichtige Hinweise
 
@@ -174,9 +174,9 @@ Ergebnisse und verbleibende Prüfungen stehen im [Prüfprotokoll für R0256](doc
 
 [Bedienung von Jahres- und Zwischenabrechnungen mit PDF](docs/Dokumentation.zip) (`ABRECHNUNGEN.md`)
 
-### Änderungen in 0.1.0
+### Änderungen in 0.1.1
 
-[Release Notes – Änderungen seit Prod 0.0.1](RELEASE_NOTES.md) · [GitHub Releases](https://github.com/Muschelschubser26/HA-Integration-VerbrauchsMonitor/releases) · [Changelog](CHANGELOG.md).
+[Release Notes – Änderungen seit Prod 0.1.0](RELEASE_NOTES.md) · [GitHub Releases](https://github.com/Muschelschubser26/HA-Integration-VerbrauchsMonitor/releases) · [Changelog](CHANGELOG.md).
 
 ## Dashboard-Karten
 

@@ -1,4 +1,4 @@
-/* VerbrauchsMonitor dashboard card – v0.1.0 R0256 */
+/* VerbrauchsMonitor dashboard card – v0.1.1 R0258 */
 // Build a compact signature from integration-owned sensor states. HA may
 // publish a new hass object for unrelated entities; those updates must not
 // rebuild these cards or interrupt open native controls.
@@ -12,7 +12,9 @@ function vmCardStateSignature(hass, prefix) {
     return [id, s?.state, a.vm_role, a.meter_status, a.card_meter_id, a.meter_id,
       a.card_meter_name, a.meter_name, a.unit_of_measurement,
       a.suggested_display_precision, a.last_reset_at, a.period_start_at,
-      a.last_reset, a.period_start, a.vm_current_reading, a.consumption_baseline_source, a.feed_in_baseline_source, a.consumption_baseline_updated_at, a.feed_in_baseline_updated_at, JSON.stringify(a.vm_physical_readings || []), a.vm_energy_delta, a.vm_energy_amount, a.vm_base_amount, a.vm_corrections].join("~");
+      a.last_reset, a.period_start, a.vm_current_reading, a.consumption_baseline_source, a.feed_in_baseline_source, a.consumption_baseline_updated_at, a.feed_in_baseline_updated_at, JSON.stringify(a.vm_physical_readings || []), a.vm_energy_delta, a.vm_energy_amount, a.vm_base_amount, a.vm_corrections,
+      a.forecast_consumption_enabled, a.forecast_feed_in_enabled,
+      a.vm_role?.includes("_forecast_") ? JSON.stringify(a) : ""].join("~");
   }).join("|")}`;
 }
 
@@ -547,6 +549,7 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
         }
       }
       const forecastBox = `<section class="forecast-box" aria-label="${esc(t("Prognose", "Forecast"))}">
+        ${forecastBalance?.attributes?.forecast_stale === true || forecastAdvance?.attributes?.forecast_stale === true ? `<div class="forecast-season">${esc(t("Letzte gespeicherte Prognose – noch nicht aktualisiert", "Last saved forecast – not yet updated"))}</div>` : ""}
         ${seasonLabel ? `<div class="forecast-season">${esc(t("Jahreszeit:","Season:"))} ${esc(seasonLabel)}</div>` : ""}
         <div class="forecast-heading">${esc(t("Prognose zum Abrechnungsende am", "Forecast at the end of the billing period on"))}${forecastEndLabel ? ` <span>${esc(forecastEndLabel)}</span>` : ""}</div>
         ${showForecastReliability ? `<div class="forecast-reliability">${esc(t("Zuverlässigkeit:", "Reliability:"))} ${hasForecastReliability ? `${forecastReliability.toLocaleString(locale, {minimumFractionDigits:0, maximumFractionDigits:1})} %` : reliabilityPending ? `<span>${esc(t("wird ermittelt", "being determined"))} (${Math.max(0, Math.min(100, Math.round(reliabilityProgress)))} %)<span class="reliability-spinner" role="status" aria-label="${esc(t("Ermittlung läuft", "Calculation in progress"))}"></span></span>` : `<span>${esc(t("keine Bewertungsgrundlage", "no assessment basis"))}</span>`}${reliabilityIsInitial ? ` <small>${esc(t("(vorläufiger Startwert)", "(provisional starting value)"))}</small>` : ""}</div>` : ""}
@@ -727,15 +730,15 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
         .baseline-date{color:var(--secondary-text-color);font-size:9px;line-height:10px}
         .finance-group{margin-top:10px;padding-top:8px;border-top:2px solid var(--divider-color)}.finance-group h4{font-size:.95rem;margin:8px 0 4px;color:var(--primary-text-color)}
         .grand-balance{margin-top:10px;padding:10px;border-radius:8px;font-size:1.08rem}.grand-balance .row{border:0}.grand-balance .row strong{font-size:1.15rem}.grand-balance.liability{background:color-mix(in srgb,var(--error-color,#db4437) 12%,var(--card-background-color,#fff));color:var(--error-color,#db4437)}.grand-balance.credit{background:color-mix(in srgb,var(--success-color,#0b8043) 12%,var(--card-background-color,#fff));color:var(--success-color,#0b8043)}.grand-balance.settled{background:var(--secondary-background-color);color:var(--secondary-text-color)}.grand-balance .row span,.grand-balance .row strong{color:inherit}
-        .forecast-box{margin-top:10px;padding:13px 14px;border-radius:8px;background:#fff;color:#171717;border:1.5px solid #d5d5d5}
-        .forecast-season{font-size:12px;opacity:.8;margin:0 0 4px}.forecast-heading{font-weight:700;font-size:clamp(.78rem,.96rem,1rem);margin-bottom:2px;color:#171717;white-space:nowrap;letter-spacing:-.01em}.forecast-heading span{font-weight:400;color:#171717;white-space:nowrap}.reliability-spinner{display:inline-block;width:.72em;height:.72em;margin-left:.35em;vertical-align:-.05em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:vm-spin 3s linear infinite}@keyframes vm-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.reliability-spinner{animation:none;border-right-color:currentColor}}
+        .forecast-box{margin-top:10px;padding:13px 14px;border-radius:8px;background:var(--card-background-color);color:var(--primary-text-color);border:1.5px solid var(--divider-color)}
+        .forecast-season{font-size:12px;opacity:.8;margin:0 0 4px}.forecast-heading{font-weight:700;font-size:clamp(.78rem,.96rem,1rem);margin-bottom:2px;color:var(--primary-text-color);white-space:nowrap;letter-spacing:-.01em}.forecast-heading span{font-weight:400;color:var(--primary-text-color);white-space:nowrap}.reliability-spinner{display:inline-block;width:.72em;height:.72em;margin-left:.35em;vertical-align:-.05em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:vm-spin 3s linear infinite}@keyframes vm-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.reliability-spinner{animation:none;border-right-color:currentColor}}
         .total-row strong{font-weight:700}.forecast-reliability{font-size:.76rem;line-height:1.35;color:var(--secondary-text-color);margin:0 0 8px}
-        .forecast-balance{display:flex;justify-content:space-between;gap:12px;padding:5px 0 2px;border-bottom:0;color:var(--primary-text-color)}.forecast-balance strong{white-space:nowrap;text-decoration-line:underline;text-decoration-style:double;text-decoration-color:#000;text-underline-offset:3px}.forecast-balance strong.positive{color:#000}.forecast-balance strong.negative{color:#d32f2f}
-        .forecast-advance{margin-top:10px;padding:12px 14px;border-radius:8px;color:#202020;border:1px solid rgba(0,0,0,.08);background:#e5eff8}
-        .forecast-advance.increase{background:#fbe8e7}.forecast-advance.decrease{background:#e5f3e9}.forecast-advance.steady{background:#e5eff8}
-        .forecast-advance>span{display:block;font-size:.82rem;font-weight:800;letter-spacing:0;color:#202020}.forecast-start-month{font-size:.9rem;font-weight:700;color:#202020}
-        .forecast-advance-line{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:4px;row-gap:4px;margin-top:3px;color:#202020}.forecast-advance-line>strong{display:inline-block;font-size:1.9rem;line-height:1.2;font-weight:800;color:#171717;white-space:nowrap}.forecast-limit-note{display:block;margin-top:6px;font-size:.72rem;color:#555}.forecast-monthly-unit{font-size:.9rem;font-weight:700;color:#202020}
-        .forecast-trend{display:inline-flex;align-items:baseline;gap:2px;font-size:.9rem;font-weight:700;white-space:normal;color:#202020}.forecast-trend b{font-size:1.2rem;line-height:1;font-weight:900;margin-left:1px}.forecast-unavailable{margin-top:12px;padding-top:12px;border-top:1px solid var(--divider-color);color:var(--secondary-text-color);font-size:.88rem;line-height:1.5}
+        .forecast-balance{display:flex;justify-content:space-between;gap:12px;padding:5px 0 2px;border-bottom:0;color:var(--primary-text-color)}.forecast-balance strong{white-space:nowrap;text-decoration-line:underline;text-decoration-style:double;text-decoration-color:currentColor;text-underline-offset:3px}.forecast-balance strong.positive{color:var(--primary-text-color)}.forecast-balance strong.negative{color:var(--error-color,#d32f2f)}
+        .forecast-advance{margin-top:10px;padding:12px 14px;border-radius:8px;color:var(--primary-text-color);border:1px solid var(--divider-color);background:var(--card-background-color);background:color-mix(in srgb,var(--info-color,#2196f3) 14%,var(--card-background-color))}
+        .forecast-advance.increase{background:color-mix(in srgb,var(--error-color,#db4437) 14%,var(--card-background-color))}.forecast-advance.decrease{background:color-mix(in srgb,var(--success-color,#43a047) 14%,var(--card-background-color))}.forecast-advance.steady{background:color-mix(in srgb,var(--info-color,#2196f3) 14%,var(--card-background-color))}
+        .forecast-advance>span{display:block;font-size:.82rem;font-weight:800;letter-spacing:0;color:var(--primary-text-color)}.forecast-start-month{font-size:.9rem;font-weight:700;color:var(--primary-text-color)}
+        .forecast-advance-line{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:4px;row-gap:4px;margin-top:3px;color:var(--primary-text-color)}.forecast-advance-line>strong{display:inline-block;font-size:1.9rem;line-height:1.2;font-weight:800;color:var(--primary-text-color);white-space:nowrap}.forecast-limit-note{display:block;margin-top:6px;font-size:.72rem;color:var(--secondary-text-color)}.forecast-monthly-unit{font-size:.9rem;font-weight:700;color:var(--primary-text-color)}
+        .forecast-trend{display:inline-flex;align-items:baseline;gap:2px;font-size:.9rem;font-weight:700;white-space:normal;color:var(--primary-text-color)}.forecast-trend b{font-size:1.2rem;line-height:1;font-weight:900;margin-left:1px}.forecast-unavailable{margin-top:12px;padding-top:12px;border-top:1px solid var(--divider-color);color:var(--secondary-text-color);font-size:.88rem;line-height:1.5}
       </style>`;
   }
 }

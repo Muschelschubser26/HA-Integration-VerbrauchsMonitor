@@ -177,7 +177,7 @@ def calculate_settlement(snapshot, readings, *, charge_base=True):
         if len({item["removed_at"] for item in exchanges}) != len(exchanges):
             raise ValueError("Ambiguous physical meter exchange")
         active = exchanges[0] if exchanges else None
-        def physical_slice(segment, opening, closing, first_day, last_day, replaced=False):
+        def physical_slice(segment, opening, closing, first_day, last_day, replaced=False, *, physical_readings=physical_readings, exchanges=exchanges):
             if not exchanges:
                 return
             if segment is None:

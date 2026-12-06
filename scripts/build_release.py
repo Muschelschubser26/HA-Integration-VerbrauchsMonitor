@@ -151,7 +151,7 @@ def build_archives(output, tag=None):
         or version != constants["RELEASE_VERSION"]
         or version != project_metadata["project"]["version"]
         or constants["INTEGRATION_VERSION"] != f"{version}-{revision.lower()}"
-        or not re.fullmatch(r"\d+\.\d+\.\d+-beta\.[1-9]\d*" if stage == "Beta" else r"\d+\.\d+\.\d+", version)
+        or not re.fullmatch(rf"\d+\.\d+\.\d+-{stage.lower()}\.[1-9]\d*" if stage in {"Beta"} else r"\d+\.\d+\.\d+", version)
         or not re.fullmatch(r"R\d{4}", revision)
         or (tag is not None and tag != version)
     ):

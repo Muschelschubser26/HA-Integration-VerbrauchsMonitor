@@ -1,3 +1,24 @@
+## 0.1.1 – R0258 (Prod-Paket)
+
+- Fachlich unveränderte Übernahme des Beta-Stands R0258; ausschließlich Release-Metadaten und Dokumentation angepasst.
+- [Release Notes](RELEASE_NOTES.md) seit Prod 0.1.0; [Freigabeprotokoll](docs/Dokumentation.zip) (`RELEASE_PROD_0.1.1.md`).
+- Automatisches nächtliches HA-Backup und reale Wiederherstellung sind noch nicht bestätigt; externe CI-Prüfungen vor Veröffentlichung erforderlich.
+- Verbesserung der Benutzerführung bei während Backups gesperrten Schreibfunktionen und Prüfung unterbrochener Speichervorgänge als spätere Aufgabe; Backup-Schutz unverändert.
+
+## 0.1.1-beta.1 – R0258 (Beta-Teststand)
+
+- Prognosesensoren liefern den aktuellen Zählerstatus für die Kartenfilterung. Die Zuordnung bleibt auch beim Wiederherstellen älterer Prognosestände und beim gemeinsamen Berechnen beider Sensorwerte erhalten.
+- Regressionen: tatsächliche Backend-Ausgaben in der Dashboard-Karte, Zähler-/Richtungstrennung, Wiederherstellung älterer Snapshots; wiederholte simulierte HA-Backups mit SQLite-Laufzeitspeicher und interner Sicherung.
+- Nur Beta und Prod als Entwicklungs-/Veröffentlichungsstufen; bestehende Historie bleibt unverändert. Kein Eingriff in Berechnungsformeln oder Datenbankschema.
+- [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0258.md`). Prod-Freigabe weiterhin von praktischen HA-Tests abhängig.
+
+## 0.1.1-beta.1 – R0257 (Dev/Beta-Teststand)
+
+- Backup-Lebenszyklus: HA-Pre-/Post-Hooks, asynchrone Zulassung von Datenbank-/Dateioperationen mit begrenzter Executor-Belegung, Entleerung laufender Operationen einschließlich abgebrochener Aufrufer; keine manuelle Entfernung von SQLite-Journalen. WAL und `synchronous=FULL` bleiben erhalten.
+- Prognose: getrennte Vertragsprojektion wie beim Kontostand, tatsächliche bisherige Abrechnungsbeträge, wiederholbare Lernspeicher-Initialisierung, letzter gültiger Prognosestand mit expliziter Kennzeichnung und Gültigkeitsprüfung.
+- Darstellung: HA-Theme-Variablen für Prognose einschließlich Text, Hintergrund, Rahmen und Statusfarben. Closure-Bindungen im Abrechnungsbericht explizit.
+- [Release Notes](RELEASE_NOTES.md); [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0257.md`). Keine Prod-Freigabe ohne HA-Laufzeitnachweise.
+
 ## 0.1.0 – R0256 (Dev-Korrektur, Prod-Freigabekandidat)
 
 - HACS/hassfest: optionale Recorder-Abhängigkeit, Energiekategorie, UI-Konfigurationsschema, gültige Fehlerübersetzungen und vollständiger MIT-Lizenztext. CI-Testabhängigkeiten ergänzt. Keine Änderung der Berechnungs- oder Datenbanklogik.

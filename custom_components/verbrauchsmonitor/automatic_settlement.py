@@ -9,6 +9,8 @@ import asyncio
 import logging
 import sqlite3
 
+from .backup_gate import async_database_job
+from functools import partial
 from .const import DOMAIN
 from .measurement_validation import parse_reading
 from .meter_readings import historical_reading, timestamped_sample, valid_sample
@@ -221,7 +223,7 @@ class AutomaticSettlement:
     async def _check(self, now):
         from .database import load_data, runtime_store_get, runtime_store_put, create_settlement
         options = dict(self.entry.options)
-        executor = self.hass.async_add_executor_job
+        executor = partial(async_database_job, self.hass)
         data = None
         for contract in options.get('contracts', []):
             try:

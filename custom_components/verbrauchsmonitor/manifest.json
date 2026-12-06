@@ -2,6 +2,7 @@
   "domain": "verbrauchsmonitor",
   "name": "VerbrauchsMonitor",
   "after_dependencies": [
+    "backup",
     "lovelace",
     "recorder"
   ],
@@ -22,5 +23,5 @@
   "issue_tracker": "https://github.com/Muschelschubser26/HA-Integration-VerbrauchsMonitor/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

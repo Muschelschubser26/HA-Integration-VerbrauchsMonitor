@@ -57,12 +57,11 @@ class ForecastGroup:
 
     def _copy_result(self, member):
         attrs = self._snapshot
-        role = member._attr_extra_state_attributes["vm_role"]
-        member._attr_extra_state_attributes = {**attrs, "vm_role": role}
+        member._attr_extra_state_attributes = {**attrs, **member._forecast_identity_attributes}
         member._cached_native_value = (
             attrs.get("expected_year_end_balance_eur" if member._metric == "annual_balance"
                       else "recommended_monthly_advance_eur")
-            if attrs.get("forecast_status") == "ok" else None
+            if attrs.get("forecast_status") in ("ok", "stale") else None
         )
         member.async_write_ha_state()
 

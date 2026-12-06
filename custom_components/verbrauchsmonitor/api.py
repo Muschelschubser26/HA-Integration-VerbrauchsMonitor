@@ -4,6 +4,7 @@ from __future__ import annotations
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
+from .backup_gate import async_database_job
 
 
 
@@ -22,7 +23,7 @@ class DatabaseExportView(HomeAssistantView):
         hass: HomeAssistant = request.app["hass"]
         from .database import export_database_payload
         filename = "verbrauchsmonitor-datenbank.json"
-        payload = await hass.async_add_executor_job(export_database_payload, hass)
+        payload = await async_database_job(hass, export_database_payload, hass)
         return web.Response(
             text=payload,
             content_type="application/json",
@@ -48,7 +49,7 @@ class SettlementPdfView(HomeAssistantView):
         if language not in {"de", "en"}:
             raise web.HTTPNotFound()
         hass: HomeAssistant = request.app["hass"]
-        archive = await hass.async_add_executor_job(load_settlement, hass, settlement_id)
+        archive = await async_database_job(hass, load_settlement, hass, settlement_id)
         if not archive or not archive.get("result_snapshot"):
             raise web.HTTPNotFound()
         mode = request.query.get("mode", "download")

@@ -14,6 +14,7 @@ from html import escape
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
+from .backup_gate import async_database_job
 from .runtime_storage import Store
 from homeassistant.util import dt as dt_util
 from homeassistant.helpers import selector
@@ -647,7 +648,7 @@ class _SetupWizardMixin:
             used = {m.get(k) for m in [*entries, *staged] if _active_meter(m) and m.get("id") != old_id
                     for k in ("consumption_entity", "feed_in_entity", "consumption_power_entity", "feed_in_power_entity") if m.get(k)}
             from .database import load_reader_profiles
-            profiles = await self.hass.async_add_executor_job(load_reader_profiles, self.hass)
+            profiles = await async_database_job(self.hass, load_reader_profiles, self.hass)
             readers = discover_readers(registry.entities.values(), devices, self.hass.states, used, profiles)
         except (ImportError, AttributeError, TypeError, OSError, SQLiteError, ValueError):
             readers = []  # Native manual form remains available on older HA or in tests.
@@ -1749,7 +1750,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         for direction in ("consumption", "feed_in"):
             if not meter.get(f"{direction}_entity"):
                 continue
-            _, payload = await self.hass.async_add_executor_job(runtime_store_get, self.hass, f"{DOMAIN}_daily_{meter_id}_{direction}")
+            _, payload = await async_database_job(self.hass, runtime_store_get, self.hass, f"{DOMAIN}_daily_{meter_id}_{direction}")
             sample = (payload or {}).get("last_valid_sample")
             previous = valid_sample(sample, meter, direction, now + timedelta(microseconds=1), timedelta(days=36600))
             state = self.hass.states.get(meter[f"{direction}_entity"])
@@ -1783,8 +1784,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 now = dt_util.now()
                 observed = await self._correction_observations(before, mid)
                 after, audit = corrected_options(before, mid, eid, values, user_input.get("reason", ""), now.isoformat(), self._exchange_correction_id, current_readings=observed)
-                await self.hass.async_add_executor_job(validate_runtime_correction, self.hass, after, mid, now)
-                ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+                await async_database_job(self.hass, validate_runtime_correction, self.hass, after, mid, now)
+                ledger = await async_database_job(self.hass, load_data, self.hass)
                 preview = self._correction_preview(before, after, target, definitions, audit, observed, ledger, now.date())
                 if before != dict(self.config_entry.options):
                     return self.async_abort(reason="exchange_preview_stale")
@@ -1868,26 +1869,26 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     self._exchange_correction_audit["at"], correction_id, current_readings=observed)
                 if checked != after:
                     return self.async_abort(reason="exchange_preview_stale")
-                await self.hass.async_add_executor_job(validate_runtime_correction, self.hass, after, mid, dt_util.now())
+                await async_database_job(self.hass, validate_runtime_correction, self.hass, after, mid, dt_util.now())
                 if before != dict(self.config_entry.options):
                     return self.async_abort(reason="exchange_preview_stale")
-                ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+                ledger = await async_database_job(self.hass, load_data, self.hass)
                 if self._correction_ledger_key(ledger, mid) != self._exchange_correction_ledger:
                     return self.async_abort(reason="exchange_preview_stale")
                 intent_written = True  # even a failed return may have committed the journal
-                await self.hass.async_add_executor_job(prepare_exchange_intent, self.hass, self.config_entry.entry_id, correction_id, before, after)
+                await async_database_job(self.hass, prepare_exchange_intent, self.hass, self.config_entry.entry_id, correction_id, before, after)
                 if before != dict(self.config_entry.options):
-                    await self.hass.async_add_executor_job(discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, correction_id)
+                    await async_database_job(self.hass, discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, correction_id)
                     return self.async_abort(reason="exchange_preview_stale")
                 self.hass.config_entries.async_update_entry(self.config_entry, options=after)
-                await self.hass.async_add_executor_job(finish_exchange_intent, self.hass, self.config_entry.entry_id, correction_id, snapshot_entries(self.hass))
+                await async_database_job(self.hass, finish_exchange_intent, self.hass, self.config_entry.entry_id, correction_id, snapshot_entries(self.hass))
         except Exception:
             _LOGGER.exception("VerbrauchsMonitor: meter reading correction not verified complete")
             if intent_written:
                 try:
                     from .database import exchange_intents
                     if await self.hass.config_entries.async_reload(self.config_entry.entry_id):
-                        intents = await self.hass.async_add_executor_job(exchange_intents, self.hass, self.config_entry.entry_id)
+                        intents = await async_database_job(self.hass, exchange_intents, self.hass, self.config_entry.entry_id)
                         if any(r["id"] == correction_id and r["status"] == "projected" for r in intents):
                             return await self.async_step_reading_correction_success()
                 except Exception:
@@ -2047,7 +2048,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         self._exchange_ledger = {}
         try:
             from .database import load_data
-            self._exchange_ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+            self._exchange_ledger = await async_database_job(self.hass, load_data, self.hass)
         except (ImportError, AttributeError, OSError, ValueError):
             pass  # An incomplete preview must not invent a balance.
         self._exchange_fingerprint = self._meter_exchange_fingerprint()
@@ -2247,7 +2248,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             try:
                 if await self.hass.config_entries.async_reload(self.config_entry.entry_id):
                     from .database import exchange_intents
-                    intents = await self.hass.async_add_executor_job(exchange_intents, self.hass, self.config_entry.entry_id)
+                    intents = await async_database_job(self.hass, exchange_intents, self.hass, self.config_entry.entry_id)
                     if (any(row["id"] == self._exchange_commit_id and row["status"] == "projected" for row in intents)
                             and any(change.get("exchange_id") == self._exchange_commit_id for meter in self.config_entry.options.get("meters", []) for change in meter.get("meter_changes", []))):
                         return await self.async_step_meter_exchange_success()
@@ -2267,7 +2268,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             return self.async_abort(reason="exchange_preview_stale")
         try:
             from .database import load_data
-            self._exchange_ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+            self._exchange_ledger = await async_database_job(self.hass, load_data, self.hass)
             if self._meter_exchange_fingerprint() != self._exchange_fingerprint:
                 return self.async_abort(reason="exchange_preview_stale")
             current_preview = self._build_meter_exchange_preview(current_old, current_new, current_stamp)
@@ -2385,14 +2386,14 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         after = {**before, "meters": updated, "physical_meter_periods": physical_periods}
         self._exchange_commit_id = change["exchange_id"]
         try:
-            await self.hass.async_add_executor_job(prepare_exchange_intent, self.hass, self.config_entry.entry_id, change["exchange_id"], before, after)
+            await async_database_job(self.hass, prepare_exchange_intent, self.hass, self.config_entry.entry_id, change["exchange_id"], before, after)
             if dict(self.config_entry.options) != before:
                 # No HA mutation has occurred in this flow. Discard only its
                 # uncommitted intent; never cancel a partially applied exchange.
-                await self.hass.async_add_executor_job(discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, change["exchange_id"])
+                await async_database_job(self.hass, discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, change["exchange_id"])
                 return self.async_abort(reason="exchange_preview_stale")
             self.hass.config_entries.async_update_entry(self.config_entry, options=after)
-            await self.hass.async_add_executor_job(finish_exchange_intent, self.hass, self.config_entry.entry_id, change["exchange_id"], snapshot_entries(self.hass))
+            await async_database_job(self.hass, finish_exchange_intent, self.hass, self.config_entry.entry_id, change["exchange_id"], snapshot_entries(self.hass))
         except Exception:
             _LOGGER.exception("VerbrauchsMonitor: Zählertausch nicht bestätigt abgeschlossen")
             return self.async_abort(reason="exchange_commit_failed")
@@ -2716,16 +2717,16 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     if any(k in audit_fields for k in (f"{direction}_billing_start", f"active_{direction}_start_reading")):
                         _validate_chain(after, item, direction, observed.get(direction))
                 from .reading_corrections import validate_runtime_correction
-                await self.hass.async_add_executor_job(validate_runtime_correction, self.hass, after, item["id"], now)
+                await async_database_job(self.hass, validate_runtime_correction, self.hass, after, item["id"], now)
                 if before != dict(self.config_entry.options):
                     return self.async_abort(reason="exchange_preview_stale")
                 attempted = True
-                await self.hass.async_add_executor_job(prepare_exchange_intent, self.hass, self.config_entry.entry_id, ident, before, after)
+                await async_database_job(self.hass, prepare_exchange_intent, self.hass, self.config_entry.entry_id, ident, before, after)
                 if before != dict(self.config_entry.options):
-                    await self.hass.async_add_executor_job(discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, ident)
+                    await async_database_job(self.hass, discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, ident)
                     return self.async_abort(reason="exchange_preview_stale")
                 self.hass.config_entries.async_update_entry(self.config_entry, options=after)
-                await self.hass.async_add_executor_job(finish_exchange_intent, self.hass, self.config_entry.entry_id, ident, snapshot_entries(self.hass))
+                await async_database_job(self.hass, finish_exchange_intent, self.hass, self.config_entry.entry_id, ident, snapshot_entries(self.hass))
         except (ValueError, TypeError, KeyError, ArithmeticError):
             if not attempted and dict(self.config_entry.options) == before:
                 return await self._show_reader_form(step_id="meter_edit", data_schema=self._meter_edit_schema(before.get("contracts", []), old), errors={"base": "reading_correction_invalid"})
@@ -3126,7 +3127,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             if not errors:
                 options = self.config_entry.options
                 try:
-                    data = await self.hass.async_add_executor_job(load_data, self.hass)
+                    data = await async_database_job(self.hass, load_data, self.hass)
                     snapshot = settlement_sources(
                         contract, options, data, kind, start, end,
                     )
@@ -3217,7 +3218,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 return await self.async_step_settlement_readings()
             if not errors:
                 try:
-                    data = await self.hass.async_add_executor_job(load_data, self.hass)
+                    data = await async_database_job(self.hass, load_data, self.hass)
                     contract, _, periods = self._settlement_context()
                     kind = snapshot["settlement_type"]
                     if not contract or periods.get(kind) != self._settlement_period:
@@ -3231,7 +3232,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                         return await self.async_step_settlement_readings()
                     frozen, readings = settlement_physical_inputs(snapshot, pages, [values(drafts[i], p) for i,p in enumerate(pages)])
                     result = await self.hass.async_add_executor_job(calculate_settlement, frozen, readings)
-                    archive = await self.hass.async_add_executor_job(create_settlement, self.hass,
+                    archive = await async_database_job(self.hass, create_settlement, self.hass,
                         {**frozen, "result_snapshot": result, "status": "finalized", "created_at": dt_util.now().isoformat()})
                 except ValueError:
                     errors["base"] = "settlement_invalid_sources"
@@ -3359,7 +3360,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if user_input is not None and not errors:
             try:
                 readings = [values(drafts[row_meter_id], direction) for row_meter_id, _, direction in rows]
-                data = await self.hass.async_add_executor_job(load_data, self.hass)
+                data = await async_database_job(self.hass, load_data, self.hass)
                 contract, _, periods = self._settlement_context()
                 kind = snapshot["settlement_type"]
                 if not contract or periods.get(kind) != self._settlement_period:
@@ -3373,10 +3374,10 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     self._settlement_meter_index = 0
                     self._settlement_reading_drafts = {}
                     return await self.async_step_settlement_readings()
-                result = await self.hass.async_add_executor_job(
+                result = await async_database_job(self.hass, 
                     calculate_settlement, snapshot, readings,
                 )
-                archive = await self.hass.async_add_executor_job(
+                archive = await async_database_job(self.hass, 
                     create_settlement, self.hass, {**snapshot, "result_snapshot": result, "status": "finalized", "created_at": dt_util.now().isoformat()},
                 )
             except ValueError:
@@ -3477,7 +3478,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     async def async_step_settlement_view(self, user_input=None):
         """Select and display a stored immutable settlement snapshot."""
         from .database import load_data
-        settlements = (await self.hass.async_add_executor_job(load_data, self.hass)).get("settlements", [])
+        settlements = (await async_database_job(self.hass, load_data, self.hass)).get("settlements", [])
         if not settlements:
             return self.async_abort(reason="no_settlements")
         choices = [{"value": str(x.get("id")), "label": f"{x.get('settlement_number') or x.get('id')} · {x.get('contract_name') or x.get('contract_id')} – {x.get('period_start')} – {x.get('period_end')}"} for x in sorted(settlements, key=_settlement_direction_order)]
@@ -3498,7 +3499,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         """Delete only explicitly selected archived settlements after confirmation."""
         from .database import load_data
         self._settlement_delete_ids = []
-        settlements = (await self.hass.async_add_executor_job(load_data, self.hass)).get("settlements", [])
+        settlements = (await async_database_job(self.hass, load_data, self.hass)).get("settlements", [])
         if not settlements:
             return self.async_abort(reason="no_settlements")
         choices = [{"value": str(x.get("id")), "label": f"{x.get('settlement_number') or x.get('id')} · {x.get('contract_name') or x.get('contract_id')} – {x.get('period_start')} – {x.get('period_end')}"} for x in sorted(settlements, key=_settlement_direction_order)]
@@ -3540,7 +3541,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             return self._settlement_delete_confirmation({"base": "reset_confirmation_required"})
         from .database import delete_settlements
         from functools import partial
-        await self.hass.async_add_executor_job(partial(delete_settlements, self.hass, self._settlement_delete_ids))
+        await async_database_job(self.hass, partial(delete_settlements, self.hass, self._settlement_delete_ids))
         self._settlement_delete_ids = []
         return await self.async_step_settlement()
 
@@ -3672,7 +3673,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
         if not choices:
             return self.async_abort(reason="no_future_billing_month")
-        ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+        ledger = await async_database_job(self.hass, load_data, self.hass)
         net_advance = contract.get("monthly_advance", 0) if direction == "consumption" else _feed_in_monthly_advance_net(contract)
         default = gross_from_net(net_advance, contract.get("vat_rate", 19))
         current_key = today.strftime("%Y-%m")
@@ -3746,7 +3747,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 while cursor.year * 12 + cursor.month - 1 <= period_end_index:
                     values[cursor.strftime("%Y-%m")] = amount
                     cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
-                await self.hass.async_add_executor_job(partial(record_monthly_advances, self.hass, meter_id=self._change_advance_meter_id, direction=direction, contract_id=str(contract["id"]), amounts=values))
+                await async_database_job(self.hass, partial(record_monthly_advances, self.hass, meter_id=self._change_advance_meter_id, direction=direction, contract_id=str(contract["id"]), amounts=values))
             except (InvalidOperation, ValueError, TypeError, KeyError):
                 return self.async_show_form(
                     step_id="advance_change_value",
@@ -3835,7 +3836,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
         if not months:
             return self.async_abort(reason="no_current_billing_month")
-        ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+        ledger = await async_database_job(self.hass, load_data, self.hass)
         if self._advance_direction == "feed_in":
             # Contract amounts are stored net; the editor and monthly ledger use
             # the actual gross payout, exactly like the consumption editor. R131
@@ -3845,7 +3846,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             contract_default_gross = gross_from_net(
                 feed_in_net, contract.get("vat_rate", 19)
             )
-            migration_result = await self.hass.async_add_executor_job(
+            migration_result = await async_database_job(self.hass, 
                 partial(
                     migrate_legacy_zero_feed_in_advances, self.hass,
                     meter_id=self._advance_meter_id,
@@ -3859,7 +3860,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     "auf den vertraglichen Bruttobetrag zurückgeführt (Zähler %s)",
                     migration_result["migrated"], self._advance_meter_id,
                 )
-                ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+                ledger = await async_database_job(self.hass, load_data, self.hass)
         if user_input is not None:
             try:
                 # Parse and validate the complete form before making any write.
@@ -3871,7 +3872,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     if amount < 0:
                         raise InvalidOperation
                     amounts[month] = amount
-                await self.hass.async_add_executor_job(partial(record_monthly_advances, self.hass,
+                await async_database_job(self.hass, partial(record_monthly_advances, self.hass,
                     meter_id=self._advance_meter_id, direction=self._advance_direction,
                     contract_id=str(meter.get("contract_id")), amounts=amounts))
             except (InvalidOperation, ValueError, TypeError, KeyError):
@@ -3937,7 +3938,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     async def async_step_booking_select(self, user_input=None):
         """Select an existing booking only after edit/delete was chosen."""
         from .database import load_data
-        ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+        ledger = await async_database_job(self.hass, load_data, self.hass)
         bookings = list(ledger.get("bookings", []))
         step_id = "booking_select_delete" if getattr(self, "_booking_action", "edit") == "delete" else "booking_select_edit"
         if not bookings:
@@ -3995,13 +3996,13 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             if user_input.get("confirm") is not True:
                 return self._booking_delete_confirmation({"base": "reset_confirmation_required"})
             from .database import load_data, save_data
-            ledger = await self.hass.async_add_executor_job(load_data, self.hass)
+            ledger = await async_database_job(self.hass, load_data, self.hass)
             booking_id = str(getattr(self, "_booking_delete_id", ""))
             ledger["bookings"] = [
                 item for item in ledger.get("bookings", [])
                 if str(item.get("id")) != booking_id
             ]
-            await self.hass.async_add_executor_job(save_data, self.hass, ledger)
+            await async_database_job(self.hass, save_data, self.hass, ledger)
             await self.hass.config_entries.async_reload(self.config_entry.entry_id)
             return await self.async_step_billing_bookings()
         return self._booking_delete_confirmation()
@@ -4040,7 +4041,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     "description": user_input.get("comment", ""), "status": "assigned", "source": "manual"}
             from .database import add_booking
             try:
-                await self.hass.async_add_executor_job(add_booking, self.hass, item)
+                await async_database_job(self.hass, add_booking, self.hass, item)
             except Exception:
                 _LOGGER.exception(
                     "VerbrauchsMonitor: Manuelle Buchung konnte nicht dauerhaft gespeichert werden "
@@ -4092,7 +4093,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         """Show database information and offer explicit database actions."""
         from .database import database_path, status
         config_entries = self.hass.config_entries.async_entries(DOMAIN)
-        details = await self.hass.async_add_executor_job(status, self.hass, config_entries)
+        details = await async_database_job(self.hass, status, self.hass, config_entries)
         if details.get("status") == "ok":
             modified = details.get("last_modified")
             if modified:
@@ -4147,7 +4148,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if user_input is None:
             return self.async_show_form(step_id="database_backup_create", data_schema=vol.Schema({}))
         try:
-            result = await self.hass.async_add_executor_job(create_manual_backup, self.hass)
+            result = await async_database_job(self.hass, create_manual_backup, self.hass)
         except Exception:
             _LOGGER.exception("VerbrauchsMonitor: Manuelles Backup fehlgeschlagen")
             return self.async_show_form(step_id="database_backup_create", data_schema=vol.Schema({}), errors={"base": "database_error"})
@@ -4156,7 +4157,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
 
     async def async_step_database_backup_delete(self, user_input=None):
         from .database import list_manual_backups
-        names = await self.hass.async_add_executor_job(list_manual_backups, self.hass)
+        names = await async_database_job(self.hass, list_manual_backups, self.hass)
         selected = (user_input or {}).get("backup")
         if selected and selected in names:
             self._database_backup_selected = selected
@@ -4177,7 +4178,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 errors = {"base": "reset_confirmation_required"}
             else:
                 try:
-                    await self.hass.async_add_executor_job(delete_manual_backup, self.hass, selected)
+                    await async_database_job(self.hass, delete_manual_backup, self.hass, selected)
                 except Exception:
                     _LOGGER.exception("VerbrauchsMonitor: Manuelles Backup konnte nicht gelöscht werden")
                     errors = {"base": "database_error"}
@@ -4206,7 +4207,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if user_input is not None:
             try:
                 from .database import optimize as optimize_database
-                await self.hass.async_add_executor_job(optimize_database, self.hass)
+                await async_database_job(self.hass, optimize_database, self.hass)
                 self._database_feedback = "Datenbank erfolgreich optimiert."
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("VerbrauchsMonitor: Datenbankoptimierung fehlgeschlagen")
@@ -4226,7 +4227,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 return self.async_show_form(step_id="database_reset_confirm", data_schema=self._reset_confirm_schema(), errors={"base": "reset_confirmation_required"})
             from .database import reset_database
             try:
-                await self.hass.async_add_executor_job(reset_database, self.hass)
+                await async_database_job(self.hass, reset_database, self.hass)
                 return await self.async_step_data_reset_success()
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("VerbrauchsMonitor: Datenbankreset fehlgeschlagen")

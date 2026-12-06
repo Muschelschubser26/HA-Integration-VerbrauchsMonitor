@@ -7,6 +7,7 @@ from asyncio import Lock
 from copy import deepcopy
 from types import SimpleNamespace
 
+from .backup_gate import async_database_job
 from .const import DOMAIN
 
 
@@ -30,12 +31,12 @@ async def async_recover_exchanges(hass, entry):
     from .database import (exchange_intents, exchange_recovery_action,
                            apply_exchange_intent, finish_exchange_intent)
     async with exchange_lock(hass, entry.entry_id):
-        intents = await hass.async_add_executor_job(exchange_intents, hass, entry.entry_id)
+        intents = await async_database_job(hass, exchange_intents, hass, entry.entry_id)
         for intent in intents:
             action = exchange_recovery_action(entry.options, intent)
             if action == "skip":
                 continue
             if action == "replay":
                 hass.config_entries.async_update_entry(entry, options=apply_exchange_intent(entry.options, intent))
-            await hass.async_add_executor_job(finish_exchange_intent, hass, entry.entry_id,
+            await async_database_job(hass, finish_exchange_intent, hass, entry.entry_id,
                                               intent["id"], snapshot_entries(hass))
