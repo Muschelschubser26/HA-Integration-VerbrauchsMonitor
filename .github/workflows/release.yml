@@ -30,8 +30,17 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check_release_target.py
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install PDF validation dependency
+        run: python3 -m pip install pymupdf pillow
+
       - name: Build project and HACS archives
         run: python3 scripts/build_release.py --tag "$GITHUB_REF_NAME"
+
+      - name: Audit final project and installation ZIPs
+        run: python3 scripts/audit_release_archive.py dist/*.zip
 
       - name: Determine release title
         id: title
@@ -48,6 +57,8 @@ jobs:
           files: |
             dist/HA-Integration-VerbrauchsMonitor-*.zip
             dist/Integration-VerbrauchsMonitor-*.zip
+            VerbrauchsMonitor-Bedienungsanleitung-DE.pdf
+            VerbrauchsMonitor-User-Manual-EN.pdf
           fail_on_unmatched_files: true
           overwrite_files: false
           body_path: RELEASE_NOTES.md

@@ -1,0 +1,26 @@
+name: Audit historical repository data
+
+# Independent maintenance action. It does not publish or gate a new release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install document and image audit dependencies
+        run: python -m pip install pymupdf pillow
+      - name: Screen complete reachable repository history
+        run: |
+          git clone --mirror "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/vm-history.git"
+          git -C "$RUNNER_TEMP/vm-history.git" cat-file -e "$GITHUB_SHA^{commit}"
+          python scripts/audit_git_history.py "$RUNNER_TEMP/vm-history.git"
