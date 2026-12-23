@@ -6,11 +6,18 @@ on:
       - "*-beta.*"
       - "[0-9]+.[0-9]+.[0-9]+"
 
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release-Version, z. B. 0.1.2"
+        required: true
+        type: string
+
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -22,22 +29,71 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Refuse to overwrite an existing release
+    steps:
+      - name: Checkout release sources
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            VERSION="$REQUESTED_VERSION"
+
+            if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+              echo "::error::Manual releases must run from main."
+              exit 1
+            fi
+          else
+            VERSION="$GITHUB_REF_NAME"
+          fi
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::Invalid release version: $VERSION"
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release target
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/check_release_target.py
+          GITHUB_REF_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          python3 scripts/check_release_target.py
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            if git ls-remote --exit-code --tags origin \
+              "refs/tags/$GITHUB_REF_NAME" >/dev/null; then
+              echo "::error::Release tag already exists."
+              exit 1
+            fi
+          fi
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+
       - name: Install PDF validation dependency
         run: python3 -m pip install pymupdf pillow
 
       - name: Build project and HACS archives
-        run: python3 scripts/build_release.py --tag "$GITHUB_REF_NAME"
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          python3 scripts/build_release.py \
+            --tag "$RELEASE_VERSION"
 
       - name: Audit final project and installation ZIPs
         run: python3 scripts/audit_release_archive.py dist/*.zip
@@ -45,15 +101,40 @@ jobs:
       - name: Determine release title
         id: title
         shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
-            printf 'name=VerbrauchsMonitor %s Beta %s\n' "${GITHUB_REF_NAME%-beta.*}" "${GITHUB_REF_NAME##*.}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+
+          if [[ "$RELEASE_VERSION" == *-beta.* ]]; then
+            printf 'name=VerbrauchsMonitor %s Beta %s\n' \
+              "${RELEASE_VERSION%-beta.*}" \
+              "${RELEASE_VERSION##*.}" \
+              >> "$GITHUB_OUTPUT"
           else
-            printf 'name=VerbrauchsMonitor %s Prod\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            printf 'name=VerbrauchsMonitor %s Prod\n' \
+              "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: softprops/action-gh-release@v2
+      - name: Create release tag for manual runs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          gh api \
+            --method POST \
+            "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$RELEASE_VERSION" \
+            -f "sha=$GITHUB_SHA"
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
           files: |
             dist/HA-Integration-VerbrauchsMonitor-*.zip
             dist/Integration-VerbrauchsMonitor-*.zip
@@ -64,8 +145,8 @@ jobs:
           body_path: RELEASE_NOTES.md
           generate_release_notes: false
           name: ${{ steps.title.outputs.name }}
-          make_latest: ${{ !contains(github.ref_name, '-beta.') }}
-          prerelease: ${{ contains(github.ref_name, '-beta.') }}
+          make_latest: ${{ !contains(steps.version.outputs.version, '-beta.') }}
+          prerelease: ${{ contains(steps.version.outputs.version, '-beta.') }}
 
   downloads:
     needs: release
