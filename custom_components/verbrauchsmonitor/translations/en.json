@@ -25,12 +25,14 @@
           "provider": "Provider:",
           "contract_number": "Contract number:",
           "contract_start": "Contract start:",
+          "contract_end": "Contract end:",
           "billing_period_start": "Billing period start:",
-          "billing_period_months": "Billing period in months:",
+          "billing_period_months": "Billing period - duration (months):",
           "vat_rate": "VAT (%):",
           "base_price_net": "Annual base price net:",
           "purchase_price_net": "Consumption price net per kWh:",
-          "monthly_advance": "Monthly advance:"
+          "monthly_advance": "Monthly advance:",
+          "service_location": "Service location:"
         },
         "submit": "Next"
       },
@@ -42,12 +44,14 @@
           "provider": "Provider:",
           "contract_number": "Contract number:",
           "contract_start": "Contract start:",
+          "contract_end": "Contract end:",
           "billing_period_start": "Billing period start:",
-          "billing_period_months": "Billing period in months:",
+          "billing_period_months": "Billing period - duration (months):",
           "vat_rate": "VAT (%):",
           "base_price_net": "Annual base price net:",
           "feed_in_price_net": "Feed-in compensation net per kWh:",
-          "feed_in_monthly_advance": "Monthly feed-in payment:"
+          "feed_in_monthly_advance": "Monthly feed-in payment:",
+          "service_location": "Service location:"
         },
         "submit": "Next"
       },
@@ -60,8 +64,8 @@
         "submit": "Next"
       },
       "setup_meter": {
-        "title": "Configure meter",
-        "description": "Set the meter entities and opening readings. The meter-exchange preparation option was selected at the beginning of the wizard; end readings are requested here only when applicable. For a combined meter, configure both a meter reading and power entity for at least one direction.",
+        "title": "Configure electricity meter – Automatic reading",
+        "description": "Set the meter number, acquisition method and opening readings. Select the corresponding measurement entities for automatic acquisition. A combined meter requires at least one fully configured measurement direction.",
         "data": {
           "name": "Meter name:",
           "meter_number": "Meter number:",
@@ -75,7 +79,11 @@
           "exchange_end_consumption": "Final consumption reading (kWh):",
           "exchange_end_consumption_manual": "Consumption final reading entered manually:",
           "exchange_end_feed_in": "Final feed-in reading (kWh):",
-          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:"
+          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:",
+          "consumption_manual": "Record consumption manually:",
+          "feed_in_manual": "Record feed-in manually:",
+          "consumption_auto": "Record consumption automatically:",
+          "feed_in_auto": "Record feed-in automatically:"
         },
         "submit": "Next"
       },
@@ -89,6 +97,30 @@
         "title": "Action unavailable",
         "description": "The prerequisites are not met. Go back.",
         "submit": "Back"
+      },
+      "setup_meter_manual": {
+        "title": "Configure electricity meter – Manual reading",
+        "description": "Set the meter number, acquisition method and opening readings. Select the corresponding measurement entities for automatic acquisition. A combined meter requires at least one fully configured measurement direction.",
+        "data": {
+          "name": "Meter name:",
+          "meter_number": "Meter number:",
+          "consumption_entity": "Consumption meter reading entity:",
+          "previous_consumption_reading": "Consumption reading at billing start (kWh):",
+          "consumption_power_entity": "Current consumption power entity:",
+          "feed_in_entity": "Feed-in meter reading entity:",
+          "previous_feed_in_reading": "Feed-in reading at billing start (kWh):",
+          "feed_in_power_entity": "Current feed-in power entity:",
+          "feed_in_directions": "Feed-in compass directions:",
+          "exchange_end_consumption": "Final consumption reading (kWh):",
+          "exchange_end_consumption_manual": "Consumption final reading entered manually:",
+          "exchange_end_feed_in": "Final feed-in reading (kWh):",
+          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:",
+          "consumption_manual": "Record consumption manually:",
+          "feed_in_manual": "Record feed-in manually:",
+          "consumption_auto": "Record consumption automatically:",
+          "feed_in_auto": "Record feed-in automatically:"
+        },
+        "submit": "Next"
       }
     },
     "abort": {
@@ -109,7 +141,8 @@
       "meter_entity_not_found": "The entity ID does not exist.",
       "meter_entity_unit_invalid": "The source unit is incompatible with energy or power for this field.",
       "complete_measurement_direction": "Configure a meter reading and power entity for at least one measurement direction.",
-      "power_requires_counter": "Select the corresponding meter reading entity."
+      "power_requires_counter": "Select the corresponding meter reading entity.",
+      "manual_source_invalid": "Choose exactly one source and enter a valid opening reading for manual acquisition."
     }
   },
   "options": {
@@ -118,8 +151,7 @@
         "title": "VerbrauchsMonitor - Configuration",
         "menu_options": {
           "contracts": "Contracts",
-          "meters": "Meters",
-          "meter_exchange_menu": "Meter exchange",
+          "meter_type": "Meters & meter readings",
           "billing": "Monthly advances & bookings",
           "settlement": "Settlements",
           "forecast": "Forecast & Reliability",
@@ -137,7 +169,7 @@
         "submit": "Next"
       },
       "meters": {
-        "title": "Electricity meter – Selection",
+        "title": "Meters & meter readings",
         "description": "Electricity meter selection or data entry is shown in the next step.",
         "data": {
           "action": "Action:",
@@ -156,9 +188,7 @@
         "menu_options": {
           "advance_change": "Change monthly advance",
           "advance_meter": "Edit monthly advances",
-          "billing_bookings": "Manage bookings",
-          "billing_back": "Back to main menu",
-          "vm_back": "Back"
+          "billing_bookings": "Manage bookings"
         }
       },
       "database": {
@@ -167,8 +197,6 @@
         "menu_options": {
           "database_optimize": "Optimize database",
           "database_reset": "Reset database",
-          "database_back": "Back to data management",
-          "vm_back": "Back",
           "database_backup": "Database backup"
         }
       },
@@ -180,7 +208,7 @@
       },
       "meter_edit": {
         "title": "Configure meter",
-        "description": "Edit an active meter. Preparation and commissioning details are managed only in the separate meter exchange workflow.",
+        "description": "Edit an active meter. Preparation and commissioning details are managed only in the separate meter exchange workflow. Existing contract assignments are locked here. Use the dedicated correction or contract switch action.",
         "data": {
           "name": "Meter name:",
           "meter_number": "Meter number:",
@@ -205,14 +233,14 @@
         "title": "Contract – Step 1 of 2",
         "description": "Enter the provider, contract name and contract number. Set the billing period start and duration.",
         "data": {
-          "contract_switch_prepared": "Prepare for contract switch:",
           "provider": "Provider:",
           "name": "Contract name:",
           "contract_number": "Contract number:",
           "contract_start": "Contract start:",
           "billing_period_start": "Billing period start:",
-          "billing_period_months": "Billing period duration (months):",
-          "contract_end": "Contract end:"
+          "billing_period_months": "Billing period - duration (months):",
+          "contract_end": "Contract end:",
+          "service_location": "Service location:"
         },
         "submit": "Next"
       },
@@ -231,17 +259,19 @@
           "feed_in_price_input": "Feed-in tariff (ct/kWh):",
           "feed_in_price_includes_vat": "Feed-in tariff includes VAT:",
           "next_base_price_input": "Base price in the new billing period (€/year):",
-          "next_purchase_price_input": "Energy price in the new billing period (ct/kWh):"
+          "next_purchase_price_input": "Energy price in the new billing period (ct/kWh):",
+          "next_feed_in_price_input": "Feed-in tariff in the next billing period (ct/kWh):"
         },
         "submit": "Finish",
         "data_description": {
-          "next_base_price_input": "Optional. Uses the same VAT setting as the current price.",
-          "next_purchase_price_input": "Optional. Uses the same VAT setting as the current price."
+          "next_base_price_input": "Without a new price, the current price carries forward. A new zero price requires a contract end date. The VAT setting remains the same.",
+          "next_purchase_price_input": "Without a new price, the current price carries forward. A new zero price requires a contract end date. The VAT setting remains the same.",
+          "next_feed_in_price_input": "Without a new price, the current price carries forward. A new zero price requires a contract end date. The VAT setting remains the same."
         }
       },
       "booking_edit": {
         "title": "Create or edit payment",
-        "description": "Assign the logical meter and billing direction first. Unresolved legacy bookings are excluded until assigned.",
+        "description": "Select the meter, billing direction, contract and payment date. For dated contract changes, the assignment must match the payment date. Recorded payments count without further approval. Changes are retained in the audit history.",
         "data": {
           "meter_id": "Logical meter:",
           "direction": "Billing direction:",
@@ -249,7 +279,8 @@
           "date": "Payment date:",
           "amount": "Amount in EUR:",
           "comment": "Comment (optional):",
-          "booking_type": "Payment type:"
+          "booking_type": "Payment type:",
+          "physical_segment_id": "Physical meter (optional):"
         },
         "submit": "Save changes"
       },
@@ -307,16 +338,14 @@
           "reset_data": "Reset individual data areas",
           "recorder_entities": "Recorder entities used",
           "database": "Database administration",
-          "period_reset_history": "Reset history",
-          "data_management_back": "Back to main menu",
-          "vm_back": "Back"
+          "period_reset_history": "Reset history"
         }
       },
       "data_management_confirm": {
         "title": "Confirm reset",
         "description": "**Warning:** the selected changes cannot simply be undone. Check the affected areas before confirming.\n\n{details}",
         "data": {
-          "confirm": "I confirm resetting the selected scopes:"
+          "confirm": "I confirm resetting the selected scopes"
         },
         "submit": "Reset"
       },
@@ -326,27 +355,30 @@
         "data": {
           "selected": "Contract:"
         },
-        "submit": "Next"
+        "submit": "Next",
+        "data_description": {
+          "selected": "Please make a selection."
+        }
       },
       "contract_delete_confirm": {
-        "title": "Confirm contract deletion",
-        "description": "Do you really want to delete the selected contract?",
+        "title": "Confirm contract archiving",
+        "description": "Archive the selected contract? Existing contract data and history are retained.",
         "data": {
-          "confirm": "Confirm deletion:"
+          "confirm": "Confirm archiving"
         },
-        "submit": "Delete"
+        "submit": "Archive"
       },
       "database_reset_confirm": {
         "title": "Confirm database reset",
         "description": "**Warning:** a database backup is required before resetting. Stored readings, bookings and settlements will be cleared. Reader profiles and Home Assistant configuration remain. Configured meters and contracts can be projected again on reload.",
         "data": {
-          "confirm": "I confirm resetting the database:"
+          "confirm": "I confirm resetting the database"
         },
         "submit": "Finish"
       },
       "forecast": {
         "title": "Configure Forecast & Reliability",
-        "description": "Enable forecasts independently for each meter reading. Consumption and feed-in are modelled separately. The astronomical season and solar position are calculated locally from the Home Assistant location.\n\n---\n\nEntities for higher reliability:\n\nThe following five weather and environmental entities are optional. Suitable readings are included in reliability assessment according to availability and freshness. Missing or unavailable entities never block forecasts. Sensors, number entities and input-number helpers can be selected. For entities without a unit, use the expected unit (°C, lx, degrees, mm, %). Select the accumulated precipitation for today, not a lifetime total or precipitation forecast.",
+        "description": "Enable forecasts independently for each meter reading. Consumption and feed-in are modelled separately. The astronomical season and solar position are calculated locally from the Home Assistant location.\n\n---\n\nEntities for higher reliability:\n\nThe five weather and environmental entities are optional. Suitable, up-to-date measurements improve the reliability assessment. Missing values do not prevent forecasts.\n\nSelect sensors, number entities or number helpers. If no unit is specified, the expected unit applies (°C, lx, degrees, mm, %).\n\nFor precipitation, select the rainfall accumulated since the start of the day, not a lifetime rain counter or precipitation forecast.",
         "data": {
           "enabled_forecasts": "Enable forecasts for the following meter readings:",
           "outdoor_temperature_entity": "Outdoor temperature:",
@@ -359,7 +391,7 @@
       },
       "forecast_single": {
         "title": "Configure Forecast & Reliability",
-        "description": "Enable forecasts independently for each meter reading. Consumption and feed-in are modelled separately. The astronomical season and solar position are calculated locally from the Home Assistant location.\n\n---\n\nEntities for higher reliability:\n\nThe following five weather and environmental entities are optional. Suitable readings are included in reliability assessment according to availability and freshness. Missing or unavailable entities never block forecasts. Sensors, number entities and input-number helpers can be selected. For entities without a unit, use the expected unit (°C, lx, degrees, mm, %). Select the accumulated precipitation for today, not a lifetime total or precipitation forecast.",
+        "description": "Enable forecasts independently for each meter reading. Consumption and feed-in are modelled separately. The astronomical season and solar position are calculated locally from the Home Assistant location.\n\n---\n\nEntities for higher reliability:\n\nThe five weather and environmental entities are optional. Suitable, up-to-date measurements improve the reliability assessment. Missing values do not prevent forecasts.\n\nSelect sensors, number entities or number helpers. If no unit is specified, the expected unit applies (°C, lx, degrees, mm, %).\n\nFor precipitation, select the rainfall accumulated since the start of the day, not a lifetime rain counter or precipitation forecast.",
         "data": {
           "enabled_forecasts": "Enable forecast for the following meter reading:",
           "outdoor_temperature_entity": "Outdoor temperature:",
@@ -455,9 +487,7 @@
         "description": "Choose the required YAML format.",
         "menu_options": {
           "recorder_entities_plain": "Entities for recorder.yaml",
-          "recorder_entities_include": "Entities for filename.yaml (include)",
-          "recorder_entities_back": "Back to data management",
-          "vm_back": "Back"
+          "recorder_entities_include": "Entities for filename.yaml (include)"
         }
       },
       "recorder_entities_plain": {
@@ -479,12 +509,27 @@
       "settlement": {
         "title": "Settlements",
         "menu_options": {
-          "settlement_create": "Create bill",
-          "settlement_view": "View bills",
-          "settlement_delete": "Delete settlements",
-          "automatic_settlement": "Automatic settlement",
-          "settlement_back": "Back to main menu",
-          "vm_back": "Back"
+          "settlement_current": "Create and manage statements",
+          "historical_statements": "Historical statements",
+          "settlement_annual": "Annual settlements"
+        }
+      },
+      "settlement_current": {
+        "title": "Create and manage statements",
+        "menu_options": {
+          "settlement_create": "Create statement",
+          "settlement_view": "View statement",
+          "settlement_delete": "Delete statements"
+        }
+      },
+      "settlement_annual": {
+        "title": "Annual settlements",
+        "menu_options": {
+          "settlement_cancel": "Cancel annual settlement",
+          "settlement_reopen": "Reopen cancelled annual statement",
+          "settlement_split": "Split annual statement into two periods",
+          "settlement_batch": "Correct readings across annual statements",
+          "settlement_epoch": "Correct annual settlements after register resets or rollovers"
         }
       },
       "settlement_create": {
@@ -496,7 +541,7 @@
         "submit": "Next"
       },
       "settlement_view": {
-        "title": "View settlement",
+        "title": "View statement",
         "description": "Select a stored settlement. Its stored source data is displayed unchanged.",
         "data": {
           "settlement_id": "Settlement:"
@@ -525,7 +570,7 @@
         "title": "Review meter exchange",
         "description": "{preview}\n\nCheck all details. Select Next to proceed to the final confirmation.",
         "data": {
-          "confirm_preview": "Details reviewed – continue to final confirmation:"
+          "confirm_preview": "Details reviewed – continue to final confirmation"
         },
         "submit": "Next"
       },
@@ -533,7 +578,7 @@
         "title": "Finalize meter exchange",
         "description": "The exchange is saved only after this explicit confirmation. If relevant data changed in the meantime, the operation is aborted.",
         "data": {
-          "confirm_exchange": "I explicitly confirm the meter exchange:"
+          "confirm_exchange": "I explicitly confirm the meter exchange"
         },
         "submit": "Perform meter exchange"
       },
@@ -562,15 +607,17 @@
           "provider": "Provider:",
           "contract_number": "Contract number:",
           "contract_start": "Contract start:",
+          "contract_end": "Contract end:",
           "billing_period_start": "Billing period start:",
-          "billing_period_months": "Billing period in months:",
+          "billing_period_months": "Billing period - duration (months):",
           "vat_rate": "VAT (%):",
           "base_price_net": "Annual base price:",
           "purchase_price_net": "Energy price per kWh:",
           "monthly_advance": "Monthly advance:",
           "base_price_includes_vat": "Base price includes VAT:",
           "purchase_price_includes_vat": "Energy price includes VAT:",
-          "monthly_advance_includes_vat": "Advance includes VAT:"
+          "monthly_advance_includes_vat": "Advance includes VAT:",
+          "service_location": "Service location:"
         },
         "submit": "Next"
       },
@@ -582,15 +629,17 @@
           "provider": "Provider:",
           "contract_number": "Contract number:",
           "contract_start": "Contract start:",
+          "contract_end": "Contract end:",
           "billing_period_start": "Billing period start:",
-          "billing_period_months": "Billing period in months:",
+          "billing_period_months": "Billing period - duration (months):",
           "vat_rate": "VAT (%):",
           "base_price_net": "Annual base price:",
           "feed_in_price_net": "Feed-in remuneration per kWh:",
           "feed_in_monthly_advance": "Monthly feed-in payment:",
           "base_price_includes_vat": "Base price includes VAT:",
           "feed_in_price_includes_vat": "Feed-in remuneration includes VAT:",
-          "monthly_advance_includes_vat": "Feed-in payment includes VAT:"
+          "monthly_advance_includes_vat": "Feed-in payment includes VAT:",
+          "service_location": "Service location:"
         },
         "submit": "Next"
       },
@@ -603,8 +652,8 @@
         "submit": "Next"
       },
       "setup_meter": {
-        "title": "Configure meter",
-        "description": "Set the meter entities and opening readings. The meter-exchange preparation option was selected at the beginning of the wizard; end readings are requested here only when applicable. For a combined meter, configure both a meter reading and power entity for at least one direction.",
+        "title": "Configure electricity meter – Automatic reading",
+        "description": "Set the meter number, acquisition method and opening readings. Select the corresponding measurement entities for automatic acquisition. A combined meter requires at least one fully configured measurement direction.",
         "data": {
           "name": "Meter name:",
           "meter_number": "Meter number:",
@@ -618,7 +667,11 @@
           "exchange_end_consumption": "Final consumption reading (kWh):",
           "exchange_end_consumption_manual": "Consumption final reading entered manually:",
           "exchange_end_feed_in": "Final feed-in reading (kWh):",
-          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:"
+          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:",
+          "consumption_manual": "Record consumption manually:",
+          "feed_in_manual": "Record feed-in manually:",
+          "consumption_auto": "Record consumption automatically:",
+          "feed_in_auto": "Record feed-in automatically:"
         },
         "submit": "Next"
       },
@@ -664,7 +717,7 @@
       },
       "settlement_delete": {
         "title": "Delete settlements",
-        "description": "Select one or more stored settlements.",
+        "description": "Select one or more stored statements. Calculated finalized annual statements can only be cancelled.",
         "data": {
           "settlement_ids": "Settlements to delete:"
         },
@@ -674,7 +727,7 @@
         "title": "Confirm deletion",
         "description": "The following settlements will be deleted:\n\n{selected}",
         "data": {
-          "confirm": "Confirm deletion:"
+          "confirm": "Confirm deletion"
         },
         "submit": "Delete"
       },
@@ -696,9 +749,9 @@
       },
       "booking_delete_confirm": {
         "title": "Delete booking",
-        "description": "Do you really want to delete this booking?\n{booking}",
+        "description": "Remove the following booking from current calculations? The original booking remains in the audit history. Archived statements do not change.\n{booking}",
         "data": {
-          "confirm": "I confirm the deletion:"
+          "confirm": "I confirm the deletion"
         },
         "submit": "Delete booking"
       },
@@ -712,9 +765,12 @@
       },
       "meter_delete_confirm": {
         "title": "Confirm meter deletion",
-        "description": "Do you really want to delete the following {meter_status} meter?\n{meter}",
+        "description": "Do you really want to delete the following {meter_status} meter?\n{meter}\nFor meters with assignment history, enter the final date (first unassigned day) and readings. The meter is archived, not erased.",
         "data": {
-          "confirm": "I confirm deleting this meter:"
+          "confirm": "I confirm deleting this meter",
+          "assignment_retirement_date": "First unassigned day:",
+          "assignment_consumption_reading": "Final consumption reading:",
+          "assignment_feed_in_reading": "Final feed-in reading:"
         },
         "submit": "Delete"
       },
@@ -745,7 +801,7 @@
           "feed_in_closing": "Feed-in – Closing reading (kWh):",
           "feed_in_changes": "Feed-in – Tariff-change readings (kWh):"
         },
-        "submit": "Create and open settlement"
+        "submit": "Finish"
       },
       "settlement_readings_next": {
         "title": "Confirm meter readings",
@@ -764,7 +820,7 @@
       },
       "meter_exchange_unavailable": {
         "title": "Meter exchange",
-        "description": "At least one compatible prepared replacement and active meter are required.",
+        "description": "For a meter replacement, you need an active meter and at least one prepared, compatible replacement meter.",
         "submit": "Back"
       },
       "vm_notice": {
@@ -782,7 +838,7 @@
       },
       "meter_delete_success": {
         "title": "Meter successfully deleted",
-        "description": "Meter successfully deleted",
+        "description": "The meter has been removed from the active configuration. Recorded assignment history, if present, has been retained.",
         "data": {},
         "submit": "OK"
       },
@@ -800,16 +856,14 @@
       },
       "automatic_settlement": {
         "title": "Automatic settlement",
-        "description": "VerbrauchsMonitor automatically creates and archives settlements at the end of each billing period. The required billing data is checked for completeness and validity 30, 7 and 1 day before expiry. At the end of the billing period, the relevant meter readings are saved and carried forward into the new billing period. If required data is missing, a time-limited automatic retry is performed. If the missing data cannot be retrieved, automatic checks stop. A persistent Home Assistant notification explains the cause and required action. Completed settlements remain unchanged.",
+        "description": "VerbrauchsMonitor automatically creates and archives settlements at the end of each billing period.\n\n**Settlement preparation**\n\nThe required data is checked 30, 7 and 1 day before the end. You receive a persistent Home Assistant notification if data is missing.\n\n**Closing the billing period**\n\nThe new contractual period begins even while closing is pending. An unconfirmed opening reading is never estimated; affected costs and forecasts remain unavailable until resolved.\n\n**Missing or incomplete data**\n\nYou receive a persistent notification immediately after the first failed closing attempt. Checks are retried within a bounded initial window, then daily and after adding or correcting readings. The same notification is updated and removed after successful closing.\n\n**Settlement history**\n\nPreviously finalized settlements remain unchanged.",
         "submit": "Back"
       },
       "database_backup": {
         "title": "Database backup",
         "menu_options": {
           "database_backup_create": "Create database backup",
-          "database_backup_delete": "Delete database backup",
-          "database_backup_back": "Back",
-          "vm_back": "Back"
+          "database_backup_delete": "Delete database backup"
         }
       },
       "database_backup_create": {
@@ -834,7 +888,7 @@
         "title": "Confirm backup deletion",
         "description": "Do you really want to delete this database backup?\n\n**{backup}**",
         "data": {
-          "confirm": "I confirm deleting the backup:"
+          "confirm": "I confirm deleting the backup"
         },
         "submit": "Delete"
       },
@@ -862,14 +916,6 @@
         "title": "Meter exchange completed",
         "description": "The exchange was saved and the database projection verified.",
         "submit": "OK"
-      },
-      "meter_exchange_menu": {
-        "title": "Meter exchange",
-        "menu_options": {
-          "meter_exchange": "Perform meter exchange",
-          "reading_correction_select": "Correct meter readings",
-          "vm_back": "Back"
-        }
       },
       "reading_correction_select": {
         "title": "Correct meter readings – step 1 of 3",
@@ -904,7 +950,7 @@
         "title": "Review meter reading correction – step 3 of 3",
         "description": "{preview}\n\nThe correction is permanently audited. New settlements use the corrected readings. Existing settlement archives and raw measurement data remain unchanged.",
         "data": {
-          "confirm_correction": "Readings reviewed – confirm correction:"
+          "confirm_correction": "Readings reviewed – confirm correction"
         },
         "submit": "Save correction"
       },
@@ -928,15 +974,797 @@
           "selected": "Booking to edit:"
         },
         "submit": "Next"
+      },
+      "meter_assignment_boundary": {
+        "title": "Document contract change",
+        "description": "{assignment}\n\nEnter the actual effective date (00:00 local time) and its meter reading in kWh. The previous assignment ends on the preceding day. Historical readings are never estimated.",
+        "data": {
+          "assignment_consumption_date": "Consumption effective date:",
+          "assignment_consumption_reading": "Consumption reading at effective date (kWh):",
+          "assignment_feed_in_date": "Feed-in effective date:",
+          "assignment_feed_in_reading": "Feed-in reading at effective date (kWh):"
+        },
+        "submit": "Finish"
+      },
+      "meter_assignment_success": {
+        "title": "Contract assignment saved",
+        "description": "The contract assignment and audit history have been saved. Existing measurements and payments are retained.",
+        "submit": "OK"
+      },
+      "contract_delete_mode": {
+        "title": "Delete contract",
+        "description": "Choose how to remove the contract.",
+        "data": {
+          "delete_mode": "Action:"
+        },
+        "submit": "Next"
+      },
+      "contract_purge_confirm": {
+        "title": "Delete contract permanently",
+        "description": "{contract}\n\nAll exclusively associated contract data will be permanently deleted. This cannot be undone. Enter {word} to confirm.",
+        "data": {
+          "confirm_text": "Confirmation:"
+        },
+        "submit": "Delete permanently"
+      },
+      "meter_reading_select": {
+        "title": "Select meter for manual readings",
+        "data": {
+          "selected": "Meter, contract and billing area:"
+        },
+        "submit": "Next"
+      },
+      "meter_reading_value": {
+        "title": "Enter meter reading manually",
+        "description": "Enter the cumulative reading. For a reading taken now, no time is needed; for an earlier reading, specify its actual time. Original automatic readings remain unchanged.",
+        "data": {
+          "reading_date": "Date:",
+          "specify_time": "Specify actual time:",
+          "reading_time": "Time:",
+          "reading": "Meter reading (kWh):"
+        },
+        "submit": "Finish"
+      },
+      "meter_reading_list": {
+        "title": "View manually entered meter readings",
+        "description": "{readings}",
+        "data": {
+          "page_action": "Page navigation:"
+        },
+        "submit": "OK"
+      },
+      "meter_reading_saved": {
+        "title": "Manual meter reading saved",
+        "description": "The change to the manually entered reading was saved in the journal.",
+        "submit": "OK"
+      },
+      "automatic_reading_select": {
+        "title": "Select meter for automatic readings",
+        "description": "Verified observations from the journal, SQLite and HA Recorder are shown. HA source and Recorder data remain unchanged. Current readings and calculation boundaries are protected.",
+        "data": {
+          "selected": "Meter, contract and billing area:"
+        },
+        "submit": "Next"
+      },
+      "automatic_reading_target": {
+        "title": "Select automatically recorded meter reading",
+        "description": "{page}",
+        "data": {
+          "target_id": "Automatically recorded meter reading:"
+        },
+        "submit": "Next"
+      },
+      "automatic_reading_correct": {
+        "title": "Correct automatically recorded meter reading",
+        "description": "Previous meter reading: {reading}",
+        "data": {
+          "reading": "New meter reading (kWh):"
+        },
+        "submit": "Finish"
+      },
+      "automatic_reading_delete": {
+        "title": "Delete automatically recorded meter reading",
+        "description": "Delete this meter reading? {reading}",
+        "data": {
+          "confirm": "Confirm deletion"
+        },
+        "submit": "Delete"
+      },
+      "automatic_reading_list": {
+        "title": "View automatically recorded meter readings",
+        "description": "{readings}",
+        "data": {
+          "page_action": "Page navigation:"
+        },
+        "submit": "OK"
+      },
+      "automatic_reading_saved": {
+        "title": "Automatic meter reading saved",
+        "description": "The change was stored in the local journal. The original observation and archived settlements are retained. The forecast is recalculated. Raw statistics that cannot be corrected are no longer used for learning for this meter.",
+        "submit": "OK"
+      },
+      "meter_reading_target": {
+        "title": "Select manually entered meter reading",
+        "description": "{page}",
+        "data": {
+          "target_id": "Manually entered meter reading:"
+        },
+        "submit": "Next"
+      },
+      "meter_reading_correct": {
+        "title": "Correct manually entered meter reading",
+        "description": "Previous meter reading: {reading}",
+        "data": {
+          "reading": "New meter reading (kWh):"
+        },
+        "submit": "Finish"
+      },
+      "meter_reading_delete": {
+        "title": "Delete manually entered meter reading",
+        "description": "Delete this meter reading? {reading}",
+        "data": {
+          "confirm": "Confirm deletion"
+        },
+        "submit": "Delete"
+      },
+      "automatic_reading_date": {
+        "title": "Select automatic reading interval",
+        "description": "Select the interval for which to display available automatic meter readings.",
+        "data": {
+          "from_date": "From:",
+          "to_date": "To:"
+        },
+        "submit": "Next"
+      },
+      "meter_assignment_select": {
+        "title": "Select meter and billing direction",
+        "description": "Choose the existing assignment to change.",
+        "data": {
+          "selected": "Meter · billing direction · current contract:"
+        },
+        "submit": "Next"
+      },
+      "meter_assignment_target": {
+        "title": "Select target contract",
+        "description": "Only compatible contracts other than the current one are offered.",
+        "data": {
+          "target_contract": "New contract:"
+        },
+        "submit": "Next"
+      },
+      "meter_assignment_correction": {
+        "title": "Correct incorrect contract assignment",
+        "description": "{assignment}\n\nCorrect an incorrect initial assignment retrospectively. Meter readings and archived statements stay unchanged. Existing financial records are not reassigned automatically. If evidence is insufficient, the correction is blocked.",
+        "data": {
+          "confirm": "Confirm retrospective correction"
+        },
+        "submit": "Finish"
+      },
+      "settlement_cancel": {
+        "title": "Cancel annual settlement",
+        "description": "The original statement, its number and all amounts are retained and marked cancelled. Bookings, current billing and calendar periods remain unchanged.",
+        "data": {
+          "settlement_id": "Settlement:",
+          "reason": "Reason for cancellation:",
+          "confirm": "Confirm cancellation"
+        },
+        "submit": "Cancel statement"
+      },
+      "settlement_reopen": {
+        "title": "Reopen cancelled annual statement",
+        "description": "Reopen a cancelled statement for manual replacement. Then use Create settlement for the same period. External meter boundaries and assignments must remain unchanged.",
+        "data": {
+          "settlement_id": "Settlement:",
+          "confirm": "Confirm reopening"
+        },
+        "submit": "Reopen"
+      },
+      "settlement_split": {
+        "title": "Split annual statement into two periods",
+        "description": "Choose a reopened statement and the first day of the second period. Complete physical meter exchanges are supported; dated contract assignment changes are not yet supported.",
+        "data": {
+          "settlement_id": "Settlement:",
+          "split_day": "Split date:"
+        },
+        "submit": "Next"
+      },
+      "settlement_split_readings": {
+        "title": "Readings at split date",
+        "description": "Enter proven readings on {day} in exactly this order, separated by semicolons. An existing tariff boundary reading must not be changed.\n\n{rows}",
+        "data": {
+          "readings": "Readings (kWh):"
+        },
+        "submit": "Next"
+      },
+      "settlement_split_confirm": {
+        "title": "Confirm split",
+        "description": "The original cancelled statement is retained. Both parts are saved together. Their totals match the original; bookings and current references remain unchanged.\n\n{details}",
+        "data": {
+          "confirm": "Confirm split"
+        },
+        "submit": "Finish"
+      },
+      "setup_meter_manual": {
+        "title": "Configure electricity meter – Manual reading",
+        "description": "Set the meter number, acquisition method and opening readings. Select the corresponding measurement entities for automatic acquisition. A combined meter requires at least one fully configured measurement direction.",
+        "data": {
+          "name": "Meter name:",
+          "meter_number": "Meter number:",
+          "consumption_entity": "Consumption meter reading entity:",
+          "previous_consumption_reading": "Consumption reading at billing start (kWh):",
+          "consumption_power_entity": "Current consumption power entity:",
+          "feed_in_entity": "Feed-in meter reading entity:",
+          "previous_feed_in_reading": "Feed-in reading at billing start (kWh):",
+          "feed_in_power_entity": "Current feed-in power entity:",
+          "feed_in_directions": "Feed-in compass directions:",
+          "exchange_end_consumption": "Final consumption reading (kWh):",
+          "exchange_end_consumption_manual": "Consumption final reading entered manually:",
+          "exchange_end_feed_in": "Final feed-in reading (kWh):",
+          "exchange_end_feed_in_manual": "Feed-in final reading entered manually:",
+          "consumption_manual": "Record consumption manually:",
+          "feed_in_manual": "Record feed-in manually:",
+          "consumption_auto": "Record consumption automatically:",
+          "feed_in_auto": "Record feed-in automatically:"
+        },
+        "submit": "Next"
+      },
+      "topology_exchange": {
+        "title": "Replace physical meters",
+        "description": "Select the previous physical meters and the number of replacements. Logical billing areas remain unchanged.",
+        "data": {
+          "selected_groups": "Former physical meters:",
+          "replacement_count": "Number of replacement meters:",
+          "exchange_date": "Date:",
+          "exchange_time": "Time:"
+        },
+        "submit": "Next"
+      },
+      "topology_exchange_readings": {
+        "title": "Configure replacement meters",
+        "description": "Enter the actual readings and select the acquisition mode for each direction. At midnight you may also select a new contract. Two registers of the same direction must remain independently measurable. An aggregate register must not be used twice.\n\n{registers}",
+        "data": {
+          "combined_number": "New meter number:",
+          "consumption_number": "New meter number – consumption:",
+          "feed_in_number": "New meter number – feed-in:",
+          "consumption_closing": "Consumption – Old closing reading (kWh):",
+          "consumption_opening": "Consumption – New opening reading (kWh):",
+          "consumption_manual": "Consumption – Manual acquisition:",
+          "consumption_entity": "Consumption – Automatic measurement source:",
+          "feed_in_closing": "Feed-in – Old closing reading (kWh):",
+          "feed_in_opening": "Feed-in – New opening reading (kWh):",
+          "feed_in_manual": "Feed-in – Manual acquisition:",
+          "feed_in_entity": "Feed-in – Automatic measurement source:",
+          "consumption_power_entity": "Consumption – Optional power source:",
+          "feed_in_power_entity": "Feed-in – Optional power source:",
+          "consumption_target_contract": "Consumption – New contract (optional):",
+          "feed_in_target_contract": "Feed-in – New contract (optional):",
+          "consumption_2_number": "New meter number – consumption (2):",
+          "consumption_2_closing": "Consumption 2 – Old closing reading (kWh):",
+          "consumption_2_opening": "Consumption 2 – New opening reading (kWh):",
+          "consumption_2_manual": "Consumption 2 – Manual acquisition:",
+          "consumption_2_entity": "Consumption 2 – Automatic measurement source:",
+          "consumption_2_power_entity": "Consumption 2 – Optional power source:",
+          "consumption_2_target_contract": "Consumption 2 – New contract (optional):",
+          "feed_in_2_number": "New meter number – feed-in (2):",
+          "feed_in_2_closing": "Feed-in 2 – Old closing reading (kWh):",
+          "feed_in_2_opening": "Feed-in 2 – New opening reading (kWh):",
+          "feed_in_2_manual": "Feed-in 2 – Manual acquisition:",
+          "feed_in_2_entity": "Feed-in 2 – Automatic measurement source:",
+          "feed_in_2_power_entity": "Feed-in 2 – Optional power source:",
+          "feed_in_2_target_contract": "Feed-in 2 – New contract (optional):"
+        },
+        "submit": "Next"
+      },
+      "topology_exchange_confirm": {
+        "title": "Confirm physical exchange",
+        "description": "Logical meters and bookings are retained. Review the selected meter and contract changes.\n\n{preview}",
+        "data": {
+          "confirm": "Confirm physical exchange"
+        },
+        "submit": "Perform meter exchange"
+      },
+      "source_switch": {
+        "title": "Switch acquisition mode or source",
+        "description": "Select the register. The physical meter and contract assignment remain unchanged.",
+        "data": {
+          "selected": "Meter register:"
+        },
+        "submit": "Next"
+      },
+      "source_switch_mode": {
+        "title": "Select new acquisition mode",
+        "description": "Select the new acquisition mode.",
+        "data": {
+          "mode": "Acquisition mode:"
+        },
+        "submit": "Next"
+      },
+      "source_switch_boundary": {
+        "title": "Record transition reading",
+        "description": "The new source must measure the same physical register. For manual acquisition enter the actual reading and observation time.",
+        "data": {
+          "reading": "Meter reading (kWh):",
+          "measured_at": "Observation timestamp:",
+          "source_entity": "New measurement source:"
+        },
+        "submit": "Next"
+      },
+      "source_switch_confirm": {
+        "title": "Confirm acquisition switch",
+        "description": "Confirm that the same physical register is still measured.\n\n{preview}",
+        "data": {
+          "confirm": "Confirm acquisition switch"
+        },
+        "submit": "Save"
+      },
+      "source_switch_success": {
+        "title": "Acquisition switch saved",
+        "description": "The measurement source has changed. Existing bookings and settlements are retained.",
+        "submit": "OK"
+      },
+      "contract_archive_success": {
+        "title": "Contract archived",
+        "description": "The contract has been archived. Its history is retained.",
+        "data": {},
+        "submit": "OK"
+      },
+      "booking_allocation_select": {
+        "title": "Allocate or correct payment attribution",
+        "description": "Select the original payment. The original amount and payment date are retained in the audit history. No shares are estimated.",
+        "data": {
+          "selected": "Original booking:"
+        },
+        "submit": "Next"
+      },
+      "booking_allocation_share": {
+        "title": "Enter payment share",
+        "description": "Share {number}\n\n{booking}\n\nRemaining amount: {remaining}\n\nEnter the documented share for one distinct billing area. For a correction of attribution, enter the entire amount.",
+        "data": {
+          "target": "Billing area and contract:",
+          "amount": "Share in euros:"
+        },
+        "submit": "Next"
+      },
+      "booking_allocation_confirm": {
+        "title": "Confirm payment attribution",
+        "description": "{booking}\n\n{shares}\n\nThe original is retained in the audit history and is not counted again. Existing archived statements are unchanged.",
+        "data": {
+          "evidence": "Evidence (e.g. invoice reference):",
+          "confirm": "I confirm the documented attribution."
+        },
+        "submit": "Finish"
+      },
+      "logical_topology": {
+        "title": "Change logical billing areas",
+        "description": "Choose one area to split or two areas to merge. Existing history is preserved.\n\n{excluded}",
+        "data": {
+          "selected_meters": "Previous billing areas:",
+          "effective_date": "Effective date (midnight):"
+        },
+        "submit": "Next"
+      },
+      "logical_topology_readings": {
+        "title": "Billing areas – step 1 of 2",
+        "description": "Previous areas: {predecessors}\n\nEnter verified closing readings and the reason for the change.",
+        "data": {
+          "evidence": "Evidence of change and meter readings:",
+          "shared_finance": "Confirm time-dependent shared advance membership:",
+          "old_1_consumption": "Previous area 1 – Consumption closing (kWh):",
+          "old_1_feed_in": "Previous area 1 – Feed-in closing (kWh):",
+          "old_2_consumption": "Previous area 2 – Consumption closing (kWh):",
+          "old_2_feed_in": "Previous area 2 – Feed-in closing (kWh):"
+        },
+        "submit": "Next"
+      },
+      "logical_topology_confirm": {
+        "title": "Confirm change",
+        "description": "The previous areas close. New areas start on the effective date; past payments and statements stay unchanged.\n\n{preview}",
+        "data": {
+          "confirm": "Confirm change"
+        },
+        "submit": "Finish"
+      },
+      "logical_topology_success": {
+        "title": "Change completed",
+        "description": "New billing areas and historical boundaries were saved and verified.",
+        "submit": "OK"
+      },
+      "settlement_batch": {
+        "title": "Correct readings across annual statements",
+        "description": "Select consecutive complete annual statements, including different contracts. Unambiguous register identity and matching original boundary readings are required.",
+        "data": {
+          "settlement_ids": "Statements:",
+          "reason": "Reason and evidence:"
+        },
+        "submit": "Next"
+      },
+      "settlement_batch_readings": {
+        "title": "Confirmed boundary readings",
+        "description": "Enter the proven readings in the exact order shown, separated by semicolons. Retain the old reading for unchanged boundaries.\n\n{rows}",
+        "data": {
+          "readings": "Readings (kWh):"
+        },
+        "submit": "Next"
+      },
+      "settlement_batch_confirm": {
+        "title": "Confirm correction",
+        "description": "All replacements are stored together. Original reports, tariffs, bookings and live references are retained. The change in balance is not a payment.\n\n{details}",
+        "data": {
+          "confirm": "Confirm proven correction"
+        },
+        "submit": "Finish"
+      },
+      "historical_repair": {
+        "title": "Repair historical assignment",
+        "description": "Select a conflicting assignment, retired physical register group, duplicate register ID or archived boundary.",
+        "data": {
+          "selected": "Assignment:"
+        },
+        "submit": "Next"
+      },
+      "historical_repair_boundary": {
+        "title": "Historical contract boundary",
+        "description": "Enter the documented date and closing and opening readings. Without physical replacement, the readings must match. The last current boundary remains unchanged.\n\n{details}",
+        "data": {
+          "boundary_date": "Effective date:",
+          "closing": "Closing reading (kWh):",
+          "opening": "Opening reading (kWh):",
+          "contract_id": "Previous contract:"
+        },
+        "submit": "Next"
+      },
+      "historical_repair_register": {
+        "title": "Historical register group",
+        "description": "Select only registers proven to belong to the same physical device. Select either current or retired registers, not both. Current registers require independently documented installation metadata. Select a single register to assign it separately.",
+        "data": {
+          "segment_ids": "Registers:"
+        },
+        "submit": "Next"
+      },
+      "historical_repair_evidence": {
+        "title": "Record evidence",
+        "description": "Enter the evidence reference and reason for the repair. Do not change the assignment without clear historical evidence.",
+        "data": {
+          "reason": "Reason and evidence:"
+        },
+        "submit": "Next"
+      },
+      "historical_repair_confirm": {
+        "title": "Confirm repair",
+        "description": "Review the details. Original statements, actual payments and recorded measurements are retained. The preview identifies any changed billing references. Conflicting evidence prevents the change.\n\n{details}",
+        "data": {
+          "confirm": "Confirm documented repair"
+        },
+        "submit": "Finish"
+      },
+      "historical_repair_coordinated": {
+        "title": "Correct archived settlement boundary",
+        "description": "Enter the verified boundary date and reading. For an outer boundary, also enter the verified current reading. If the contractual period plan is also incorrect, enable its correction and enter the documented contract dates. Without activation these fields remain unchanged. Shared or ambiguous billing scopes remain protected.\n\n{details}",
+        "data": {
+          "new_date": "Corrected date:",
+          "reading": "Boundary reading (kWh):",
+          "current_reading": "Verified current reading (kWh):",
+          "adjust_period_plan": "Correct contract period plan at the same time:",
+          "contract_start": "Contract start:",
+          "billing_period_start": "Billing start:",
+          "contract_end": "Contract end:",
+          "billing_period_months": "Billing period - duration (months):"
+        },
+        "submit": "Next"
+      },
+      "booking_batch_select": {
+        "title": "Select payments for joint correction",
+        "description": "Select at least two original payments. No payment is changed before final confirmation.",
+        "data": {
+          "selected": "Original payments:"
+        },
+        "submit": "Next"
+      },
+      "booking_batch_evidence": {
+        "title": "Document payment attribution",
+        "description": "Payment {number} of {total}\n\n{booking}\n\nTarget: {target}",
+        "data": {
+          "evidence": "Evidence:"
+        },
+        "submit": "Next"
+      },
+      "booking_batch_confirm": {
+        "title": "Confirm all payment corrections",
+        "description": "{details}\n\nAll assignments are saved together or none. Original payments and existing archived statements are preserved.",
+        "data": {
+          "confirm": "I confirm all documented assignments."
+        },
+        "submit": "Finish"
+      },
+      "settlement_epoch": {
+        "title": "Historical register correction",
+        "description": "Select the complete annual settlement and document the reason. The original statement and live counters remain unchanged. Replacing or retracting evidence requires a previously corrected settlement. All staged corrections are committed together after confirmation.\n\n{details}",
+        "data": {
+          "settlement_id": "Settlement:",
+          "reason": "Reason for correction:",
+          "revision_mode": "Correction type:",
+          "add_archive": "Stage another settlement after this one:"
+        },
+        "submit": "Next"
+      },
+      "settlement_epoch_event": {
+        "title": "Document register event",
+        "description": "Billing time zone: {timezone}. Enter ISO timestamps including UTC offset (e.g. 2025-03-01T12:00:00+01:00). A reset requires both readings at the same instant; leave end blank. For rollover, also enter the register modulus (value immediately beyond the largest representable reading) and verified count. Multiple wraps require an observation interval. Do not estimate values.\n\n{details}",
+        "data": {
+          "segment_id": "Physical register:",
+          "kind": "Event type:",
+          "start_at": "Timestamp before event:",
+          "end_at": "Timestamp after event (if applicable):",
+          "before": "Reading before (kWh):",
+          "after": "Reading after (kWh):",
+          "modulus": "Register modulus (rollover only, kWh):",
+          "wraps": "Number of wraps (rollover only):",
+          "evidence": "Event evidence:",
+          "add_another": "Add another event:"
+        },
+        "submit": "Next"
+      },
+      "settlement_epoch_confirm": {
+        "title": "Confirm register correction",
+        "description": "Review corrected energy, balances and evidence. All replacements are saved together only after confirmation. No payment is booked and no live counter is changed.\n\n{details}",
+        "data": {
+          "confirm": "Confirm evidenced correction"
+        },
+        "submit": "Finish"
+      },
+      "meter_epoch_select": {
+        "title": "Select measurement journal",
+        "description": "Select the unambiguous physical installation.",
+        "data": {
+          "selected": "Physical meter and measurement direction:"
+        },
+        "submit": "Next"
+      },
+      "meter_epoch_mode": {
+        "title": "Historical evidence",
+        "description": "{details}",
+        "data": {
+          "target": "Evidence:",
+          "mode": "Action:",
+          "reason": "Reason:"
+        },
+        "submit": "Next"
+      },
+      "meter_epoch_window": {
+        "title": "Verified measurement interval",
+        "description": "Enter actual timestamps and original readings. Do not use estimates.",
+        "data": {
+          "start_at": "Start (ISO 8601 with time zone):",
+          "end_at": "End (ISO 8601 with time zone):",
+          "opening": "Opening reading (kWh):",
+          "closing": "Closing reading (kWh):"
+        },
+        "submit": "Next"
+      },
+      "meter_epoch_event": {
+        "title": "Register event",
+        "description": "Record a documented reset or rollover. Reset start and end are identical.\n\n{details}",
+        "data": {
+          "kind": "Event type:",
+          "start_at": "Start (ISO 8601 with time zone):",
+          "end_at": "End (ISO 8601 with time zone):",
+          "before": "Reading before (kWh):",
+          "after": "Reading after (kWh):",
+          "modulus": "Register modulus (kWh, rollover only):",
+          "wraps": "Rollover count (rollover only):",
+          "evidence": "Event evidence:",
+          "add_another": "Add another entry:",
+          "add_observation": "Record additional original readings:"
+        },
+        "submit": "Next"
+      },
+      "meter_epoch_observation": {
+        "title": "Original reading",
+        "description": "Record additional documented readings.\n\n{details}",
+        "data": {
+          "observed_at": "Observation time (ISO 8601 with time zone):",
+          "value": "Original reading (kWh):",
+          "source": "Reading source:",
+          "add_another": "Add another entry:"
+        },
+        "submit": "Next"
+      },
+      "meter_epoch_confirm": {
+        "title": "Confirm historical evidence",
+        "description": "{details}\n\nConfirm the selected scope. Original evidence and original settlements are retained.",
+        "data": {
+          "apply_archives": "Correct the affected settlements together:",
+          "confirm": "Confirm saving evidence"
+        },
+        "submit": "Finish"
+      },
+      "meter_epoch_saved": {
+        "title": "Evidence saved",
+        "description": "Original readings and settlements are retained.\n\n{details}",
+        "submit": "OK"
+      },
+      "historical_statements": {
+        "title": "Historical statements",
+        "description": "Choose the desired action for historical original statements.",
+        "menu_options": {
+          "historical_statement_new": "Record historical statement",
+          "historical_statement_manage_edit": "Edit historical statement",
+          "historical_statement_manage_delete": "Delete historical statements"
+        }
+      },
+      "historical_statement_select": {
+        "title": "Select historical statement",
+        "data": {
+          "settlement_id": "Statement:"
+        },
+        "submit": "Next"
+      },
+      "historical_statement_edit": {
+        "title": "Record historical statement",
+        "description": "Contract and billing period are required. Enter only known information from the original statement.",
+        "data": {
+          "contract_id": "Contract:",
+          "period_start": "Start:",
+          "period_end": "End:",
+          "invoice_date": "Statement date:",
+          "invoice_number": "Original statement number:",
+          "meter_number": "Meter number:",
+          "opening": "Opening reading (kWh):",
+          "closing": "Closing reading (kWh):",
+          "energy": "Energy consumed / exported (kWh):",
+          "rate": "Energy rate / feed-in tariff (ct/kWh):",
+          "base": "Base charge for period (€):",
+          "vat": "VAT (%):",
+          "net": "Net amount (€):",
+          "gross": "Gross amount (€):",
+          "advances": "Paid / received instalments (€):",
+          "other": "Other payments / adjustments (€):",
+          "balance": "Credit (+) / amount due (−) (€):",
+          "notes": "Notes:"
+        },
+        "submit": "Finish"
+      },
+      "historical_statement_delete": {
+        "title": "Delete historical statement",
+        "description": "{statement}",
+        "data": {
+          "confirm": "Delete statement permanently"
+        },
+        "submit": "Delete"
+      },
+      "logical_topology_successors": {
+        "title": "Billing areas – step 2 of 2",
+        "description": "Configure the new billing areas.",
+        "data": {
+          "new_1_name": "New area 1 – name:",
+          "new_1_number": "New area 1 – meter number:",
+          "new_1_consumption_contract": "New area 1 – Consumption – contract:",
+          "new_1_consumption_opening": "New area 1 – Consumption – opening (kWh):",
+          "new_1_consumption_manual": "New area 1 – Consumption – manual readings:",
+          "new_1_consumption_entity": "New area 1 – Consumption – measurement entity:",
+          "new_1_feed_in_contract": "New area 1 – Feed-in – contract:",
+          "new_1_feed_in_opening": "New area 1 – Feed-in – opening (kWh):",
+          "new_1_feed_in_manual": "New area 1 – Feed-in – manual readings:",
+          "new_1_feed_in_entity": "New area 1 – Feed-in – measurement entity:",
+          "new_2_name": "New area 2 – name:",
+          "new_2_number": "New area 2 – meter number:",
+          "new_2_consumption_contract": "New area 2 – Consumption – contract:",
+          "new_2_consumption_opening": "New area 2 – Consumption – opening (kWh):",
+          "new_2_consumption_manual": "New area 2 – Consumption – manual readings:",
+          "new_2_consumption_entity": "New area 2 – Consumption – measurement entity:",
+          "new_2_feed_in_contract": "New area 2 – Feed-in – contract:",
+          "new_2_feed_in_opening": "New area 2 – Feed-in – opening (kWh):",
+          "new_2_feed_in_manual": "New area 2 – Feed-in – manual readings:",
+          "new_2_feed_in_entity": "New area 2 – Feed-in – measurement entity:"
+        },
+        "submit": "Next"
+      },
+      "historical_statement_modify": {
+        "title": "Edit historical statement",
+        "description": "Contract and billing period are required. Enter only known information from the original statement.",
+        "data": {
+          "contract_id": "Contract:",
+          "period_start": "Start:",
+          "period_end": "End:",
+          "invoice_date": "Statement date:",
+          "invoice_number": "Original statement number:",
+          "meter_number": "Meter number:",
+          "opening": "Opening reading (kWh):",
+          "closing": "Closing reading (kWh):",
+          "energy": "Energy consumed / exported (kWh):",
+          "rate": "Energy rate / feed-in tariff (ct/kWh):",
+          "base": "Base charge for period (€):",
+          "vat": "VAT (%):",
+          "net": "Net amount (€):",
+          "gross": "Gross amount (€):",
+          "advances": "Paid / received instalments (€):",
+          "other": "Other payments / adjustments (€):",
+          "balance": "Credit (+) / amount due (−) (€):",
+          "notes": "Notes:"
+        },
+        "submit": "Finish"
+      },
+      "contract_tariff_period": {
+        "title": "Select billing period",
+        "description": "Choose a billing period.",
+        "data": {
+          "period": "Billing period:"
+        },
+        "submit": "Next",
+        "data_description": {
+          "period": "Please make a selection."
+        }
+      },
+      "contract_tariff_segments": {
+        "title": "Select time spans",
+        "description": "Choose one or more time spans. All tariff data are identical within each span.",
+        "data": {
+          "segments": "Time spans:"
+        },
+        "submit": "Next",
+        "data_description": {
+          "segments": "Please make a selection."
+        }
+      },
+      "contract_tariff_fields": {
+        "title": "Select tariff data",
+        "description": "{page} / {pages}: {period}\nSelect the tariff data to correct.",
+        "data": {
+          "price_fields": "Tariff data:"
+        },
+        "submit": "Next",
+        "data_description": {
+          "price_fields": "Please make a selection."
+        }
+      },
+      "contract_tariff_values": {
+        "title": "Correct tariff data",
+        "description": "{page} / {pages}: {period}\nEnter corrected amounts and specify whether VAT is included. Paid amounts remain unchanged.",
+        "data": {
+          "correction_start": "Start:",
+          "correction_end": "End:",
+          "vat_rate": "VAT (%):",
+          "adopt_vat_rate": "Also apply the corrected value to the contract:",
+          "purchase_price_net": "energy price (ct/kWh):",
+          "adopt_purchase_price_net": "Also apply the corrected value to the contract:",
+          "base_price_net": "annual base price (€/year):",
+          "adopt_base_price_net": "Also apply the corrected value to the contract:",
+          "feed_in_price_net": "feed-in tariff (ct/kWh):",
+          "adopt_feed_in_price_net": "Also apply the corrected value to the contract:",
+          "feed_in_base_price_net": "feed-in base price (€/year):",
+          "adopt_feed_in_base_price_net": "Also apply the corrected value to the contract:",
+          "purchase_price_net_gross": "Amount includes VAT:",
+          "base_price_net_gross": "Amount includes VAT:",
+          "feed_in_price_net_gross": "Amount includes VAT:",
+          "feed_in_base_price_net_gross": "Amount includes VAT:"
+        },
+        "submit": "Next"
+      },
+      "contract_tariff_confirm": {
+        "title": "Apply tariff correction",
+        "description": "Review the tariff correction. Original statements remain preserved. {details}",
+        "data": {
+          "confirm": "Apply price correction"
+        },
+        "submit": "Finish"
+      },
+      "meter_type": {
+        "title": "Meters & meter readings",
+        "menu_options": {
+          "meters": "Electricity"
+        }
       }
     },
     "error": {
-      "contract_in_use": "Der Vertrag ist noch einem Zähler zugeordnet. Ändere zuerst die Zählerzuordnung.",
+      "contract_in_use": "The contract is still assigned to a meter. Change the meter assignment first.",
       "select_meter": "Select a meter first.",
       "required": "This field is required.",
       "invalid_contract": "The selected contract does not exist.",
       "select_contract": "Please select a contract first.",
       "required_identity": "Provider, contract name and contract number are required.",
+      "invalid_contract_end": "Enter a valid contract end date.",
+      "contract_end_before_start": "The contract must not end before it starts.",
+      "billing_start_outside_contract": "The billing period must start within the contract dates.",
       "invalid_contract_start": "Enter a valid contract start date.",
       "no_meters": "No meter exists yet. Create a new meter first.",
       "invalid_reading": "Enter a valid meter reading. Use a comma for decimal places.",
@@ -983,13 +1811,52 @@
       "settlement_reading_required": "Enter a valid meter reading in kWh.",
       "settlement_tariff_readings_required": "Enter a valid meter reading for each listed tariff change.",
       "settlement_reading_decreased": "Meter readings cannot decrease without a meter replacement.",
-      "invalid_next_period_tariff": "Check the prices and the start of the next billing period.",
+      "invalid_next_period_tariff": "Enter valid follow-up prices. A new price of 0 is only permitted with a valid contract end date.",
       "meter_entity_not_found": "The entity ID does not exist.",
       "meter_entity_unit_invalid": "The source unit is incompatible with energy or power for this field.",
       "backup_selection_invalid": "Choose an existing backup.",
       "reading_correction_invalid": "Enter valid, consistent meter readings and a reason. At least one value must change.",
       "complete_measurement_direction": "Configure a meter reading and power entity for at least one measurement direction.",
-      "power_requires_counter": "Select the corresponding meter reading entity."
+      "power_requires_counter": "Select the corresponding meter reading entity.",
+      "assignment_invalid_selection": "The contract assignment is invalid or contradictory. Assigned measurement directions cannot be removed without a documented change.",
+      "assignment_history_protected": "Recorded contract assignment history must be closed and retained before this operation.",
+      "assignment_invalid_boundary": "The effective date or boundary reading is invalid or inconsistent with recorded history. Perform contract changes, physical exchanges and reading corrections separately.",
+      "assignment_contract_period_conflict": "The changed contract period or billing direction would exclude a confirmed historical assignment.",
+      "contract_purge_confirmation": "Enter the confirmation word.",
+      "contract_purge_history": "This contract still has meter history references. Permanent deletion is blocked to protect shared measurements.",
+      "manual_source_invalid": "Choose exactly one source and enter a valid opening reading for manual acquisition.",
+      "manual_reading_invalid": "Invalid reading or time. Check observation order and confirmation.",
+      "manual_source_transition_unsupported": "Use the dedicated acquisition mode or measurement source switch.",
+      "automatic_reading_protected": "This reading is current or may be a calculation boundary. It cannot safely be changed in this dialog. Use the dedicated billing or meter exchange correction where applicable.",
+      "automatic_reading_date_invalid": "Select a valid interval within the available observation history.",
+      "automatic_reading_invalid": "Invalid or stale observation. Check the selected entry, the new reading and confirmation.",
+      "assignment_locked": "Use the dedicated contract assignment correction or contract switch workflow. No compatible assignment may be changed here.",
+      "assignment_correction_blocked": "Correction not possible: initial readings, billing periods, historical assignments or financial records require reconciliation. No data have been changed.",
+      "settlement_lifecycle_invalid": "The settlement action is not possible in this state. Check the period and existing statements.",
+      "settlement_reason_required": "Enter a cancellation reason.",
+      "settlement_boundary_changed": "Historical meter boundaries or assignments do not match. A replacement is not possible with these inputs.",
+      "settlement_split_unsupported": "This period cannot be split safely. Check the date, physical exchanges and historical contract assignment.",
+      "settlement_split_readings": "Enter a valid proven boundary reading for each direction. Existing boundary readings must match.",
+      "settlement_split_totals": "The partial amounts do not reconcile with the frozen statement. Nothing was saved.",
+      "settlement_selection_empty": "Select at least one meter for the settlement.",
+      "settlement_selection_annual": "No additional meter can be skipped in this settlement step.",
+      "settlement_selection_shared": "The shared payment allocation is ambiguous or has changed since partial closure. Review the allocation before continuing.",
+      "settlement_unresolved_payment": "A recorded payment has not been uniquely allocated to this billing scope. Check the booking allocation.",
+      "settlement_physical_payment_unallocated": "Payments or readings cannot be allocated unambiguously to physical meters. Settle the entire replacement chain or review allocation.",
+      "settlement_physical_scope_unsupported": "Historical device allocation is not unambiguous for a separate settlement.",
+      "topology_invalid": "Check the selected meters, directions, sources and actual exchange readings.",
+      "topology_locked": "This number or confirmed physical boundary is protected by the meter exchange history.",
+      "source_switch_invalid": "The switch requires a valid, nondecreasing reading of the same physical meter. Check the source and observation time.",
+      "automatic_reading_unavailable": "The selected meter reading is no longer available. Please select another reading.",
+      "invalid_allocation": "The allocation is invalid. Check the original amount, documented evidence, date and distinct targets.",
+      "logical_topology_invalid": "The change is not unambiguously evidenced or the inputs are invalid.",
+      "settlement_batch_unsupported": "The correction cannot be verified safely. Check the reports, readings, identity and evidence. Nothing was saved.",
+      "historical_repair_invalid": "The repair is not unambiguously supported or conflicts with stored statements, bookings or readings. No unverified changes were made.",
+      "settlement_epoch_unsupported": "The register correction cannot be verified or is not supported for this statement yet. Check timestamps, readings, modulus and evidence. Nothing was saved.",
+      "journal_epoch_invalid": "Evidence invalid, conflicting or stale.",
+      "historical_statement_invalid": "Invalid, duplicate or changed information.",
+      "tariff_correction_evidence": "Verified historical readings or statement evidence is missing, the selection is unsupported, or the data has changed. No unconfirmed change has been applied.",
+      "tariff_select_segments": "Select either the entire period or individual time spans."
     },
     "abort": {
       "missing_billing_start": "No billing period start is configured for the selected meter.",
@@ -1005,7 +1872,13 @@
       "no_bookings": "There are no bookings.",
       "settlement_no_meters": "No meter directions are assigned to this contract.",
       "exchange_commit_failed": "The exchange could not be verified. Do not retry blindly; check the log and restart Home Assistant to recover the transaction.",
-      "settlement_invalid_sources": "The readings, meter exchanges or tariffs do not support a complete settlement."
+      "settlement_invalid_sources": "The readings, meter exchanges or tariffs do not support a complete settlement.",
+      "assignment_locked": "Use the dedicated contract assignment correction or contract switch workflow. No compatible assignment may be changed here.",
+      "journal_epoch_no_journals": "No suitable measurement journals available.",
+      "assignment_no_successor": "No compatible successor contract exists. Create a contract and prepare it for a switch.",
+      "assignment_no_target": "No compatible alternative contract exists.",
+      "historical_repair_no_candidates": "No historical assignments requiring correction were found.",
+      "tariff_correction_evidence": "Verified historical readings or statement evidence is missing, the selection is unsupported, or the data has changed. No unconfirmed change has been applied."
     }
   },
   "entity": {

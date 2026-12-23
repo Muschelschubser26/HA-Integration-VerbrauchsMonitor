@@ -25,12 +25,14 @@
           "provider": "Anbieter:",
           "contract_number": "Vertragsnummer:",
           "contract_start": "Vertragsbeginn:",
+          "contract_end": "Vertragsende:",
           "billing_period_start": "Beginn Abrechnungszeitraum:",
-          "billing_period_months": "Abrechnungszeitraum in Monaten:",
+          "billing_period_months": "Abrechnungszeitraum - Laufzeit (Monate):",
           "vat_rate": "Mehrwertsteuer (%):",
           "base_price_net": "Grundpreis netto pro Jahr:",
           "purchase_price_net": "Arbeitspreis netto pro kWh:",
-          "monthly_advance": "Monatlicher Abschlag:"
+          "monthly_advance": "Monatlicher Abschlag:",
+          "service_location": "Verbrauchs-/Einspeisestelle:"
         },
         "submit": "Weiter"
       },
@@ -42,12 +44,14 @@
           "provider": "Anbieter:",
           "contract_number": "Vertragsnummer:",
           "contract_start": "Vertragsbeginn:",
+          "contract_end": "Vertragsende:",
           "billing_period_start": "Beginn Abrechnungszeitraum:",
-          "billing_period_months": "Abrechnungszeitraum in Monaten:",
+          "billing_period_months": "Abrechnungszeitraum - Laufzeit (Monate):",
           "vat_rate": "Mehrwertsteuer (%):",
           "base_price_net": "Grundpreis netto pro Jahr:",
           "feed_in_price_net": "Einspeisevergütung netto pro kWh:",
-          "feed_in_monthly_advance": "Monatliche Einspeisezahlung:"
+          "feed_in_monthly_advance": "Monatliche Einspeisezahlung:",
+          "service_location": "Verbrauchs-/Einspeisestelle:"
         },
         "submit": "Weiter"
       },
@@ -60,8 +64,8 @@
         "submit": "Weiter"
       },
       "setup_meter": {
-        "title": "Zähler konfigurieren",
-        "description": "Lege Messwert-Entitäten und Zählerstände zum Abrechnungsbeginn fest. Die Option für einen Zählertausch wurde bereits am Anfang des Assistenten festgelegt; Endzählerstände werden nur dann hier abgefragt. Bei einem kombinierten Zähler muss mindestens eine Messrichtung mit Zählerstand und Leistung konfiguriert sein.",
+        "title": "Stromzähler konfigurieren – Automatische Zählerablesung",
+        "description": "Lege die Zählernummer, Erfassungsart und Anfangszählerstände fest. Bei automatischer Erfassung wähle die passenden Messwert-Entitäten. Bei einem kombinierten Zähler muss mindestens eine Messrichtung vollständig konfiguriert sein.",
         "data": {
           "name": "Zählername:",
           "meter_number": "Zählernummer:",
@@ -75,7 +79,11 @@
           "exchange_end_consumption": "Endzählerstand Verbrauch (kWh):",
           "exchange_end_consumption_manual": "Endzählerstand Verbrauch manuell festgelegt:",
           "exchange_end_feed_in": "Endzählerstand Einspeisung (kWh):",
-          "exchange_end_feed_in_manual": "Endzählerstand Einspeisung manuell festgelegt:"
+          "exchange_end_feed_in_manual": "Endzählerstand Einspeisung manuell festgelegt:",
+          "consumption_manual": "Verbrauch manuell erfassen:",
+          "feed_in_manual": "Einspeisung manuell erfassen:",
+          "consumption_auto": "Verbrauch automatisch erfassen:",
+          "feed_in_auto": "Einspeisung automatisch erfassen:"
         },
         "submit": "Weiter"
       },
@@ -89,6 +97,30 @@
         "title": "Vorgang nicht verfügbar",
         "description": "Die Voraussetzungen sind nicht erfüllt. Gehe zurück.",
         "submit": "Zurück"
+      },
+      "setup_meter_manual": {
+        "title": "Stromzähler konfigurieren – Manuelle Zählerablesung",
+        "description": "Lege die Zählernummer, Erfassungsart und Anfangszählerstände fest. Bei automatischer Erfassung wähle die passenden Messwert-Entitäten. Bei einem kombinierten Zähler muss mindestens eine Messrichtung vollständig konfiguriert sein.",
+        "data": {
+          "name": "Zählername:",
+          "meter_number": "Zählernummer:",
+          "consumption_entity": "Entität Zählerstand Verbrauch:",
+          "previous_consumption_reading": "Zählerstand Abrechnungsbeginn Verbrauch (kWh):",
+          "consumption_power_entity": "Entität aktuelle Verbrauchsleistung:",
+          "feed_in_entity": "Entität Zählerstand Einspeisung:",
+          "previous_feed_in_reading": "Zählerstand Abrechnungsbeginn Einspeisung (kWh):",
+          "feed_in_power_entity": "Entität aktuelle Einspeiseleistung:",
+          "feed_in_directions": "Himmelsrichtungen der Einspeisung:",
+          "exchange_end_consumption": "Endzählerstand Verbrauch (kWh):",
+          "exchange_end_consumption_manual": "Endzählerstand Verbrauch manuell festgelegt:",
+          "exchange_end_feed_in": "Endzählerstand Einspeisung (kWh):",
+          "exchange_end_feed_in_manual": "Endzählerstand Einspeisung manuell festgelegt:",
+          "consumption_manual": "Verbrauch manuell erfassen:",
+          "feed_in_manual": "Einspeisung manuell erfassen:",
+          "consumption_auto": "Verbrauch automatisch erfassen:",
+          "feed_in_auto": "Einspeisung automatisch erfassen:"
+        },
+        "submit": "Weiter"
       }
     },
     "abort": {
@@ -109,7 +141,8 @@
       "meter_entity_not_found": "Die Entitäts-ID ist nicht vorhanden.",
       "meter_entity_unit_invalid": "Die Einheit der Entität passt nicht zur Energie- oder Leistungsmessung dieses Feldes.",
       "complete_measurement_direction": "Gib für mindestens eine Messrichtung Zählerstand und Leistung an.",
-      "power_requires_counter": "Wähle die zugehörige Zählerstandsentität aus."
+      "power_requires_counter": "Wähle die zugehörige Zählerstandsentität aus.",
+      "manual_source_invalid": "Wähle genau eine Erfassungsart und gib bei manueller Erfassung einen gültigen Anfangsstand ein."
     }
   },
   "options": {
@@ -118,8 +151,7 @@
         "title": "VerbrauchsMonitor - Konfiguration",
         "menu_options": {
           "contracts": "Vertragsdaten",
-          "meters": "Zähler",
-          "meter_exchange_menu": "Zählertausch",
+          "meter_type": "Zähler & Zählerstände",
           "billing": "Monatsabschlag und Buchungen",
           "settlement": "Abrechnungen",
           "forecast": "Prognose & Zuverlässigkeit",
@@ -137,7 +169,7 @@
         "submit": "Weiter"
       },
       "meters": {
-        "title": "Stromzähler – Auswahl",
+        "title": "Zähler & Zählerstände",
         "description": "Die Stromzählerauswahl oder Eingabe erscheint anschließend im nächsten Schritt.",
         "data": {
           "action": "Aktion:",
@@ -156,9 +188,7 @@
         "menu_options": {
           "advance_change": "Monatsabschlag ändern",
           "advance_meter": "Monatsabschlag bearbeiten",
-          "billing_bookings": "Buchungen verwalten",
-          "billing_back": "Zurück zum Hauptmenü",
-          "vm_back": "Zurück"
+          "billing_bookings": "Buchungen verwalten"
         }
       },
       "database": {
@@ -167,8 +197,6 @@
         "menu_options": {
           "database_optimize": "Datenbank optimieren",
           "database_reset": "Datenbank zurücksetzen",
-          "database_back": "Zurück zur Datenverwaltung",
-          "vm_back": "Zurück",
           "database_backup": "Datenbank-Backup"
         }
       },
@@ -180,7 +208,7 @@
       },
       "meter_edit": {
         "title": "Zähler konfigurieren",
-        "description": "Aktiven Zähler bearbeiten. Angaben zur Vorbereitung oder Durchführung eines Zählertauschs werden ausschließlich im separaten Zählertauschablauf verwaltet.",
+        "description": "Aktiven Zähler bearbeiten. Angaben zur Vorbereitung oder Durchführung eines Zählertauschs werden ausschließlich im separaten Zählertauschablauf verwaltet. Bestehende Vertragszuordnungen sind hier gesperrt. Verwende die separate Korrektur oder den Vertragswechsel.",
         "data": {
           "name": "Zählername:",
           "meter_number": "Zählernummer:",
@@ -205,14 +233,14 @@
         "title": "Vertrag – Schritt 1 von 2",
         "description": "Anbieter, Vertragsname und Vertragsnummer eingeben. Beginn und Laufzeit des Abrechnungszeitraums festlegen.",
         "data": {
-          "contract_switch_prepared": "Für Vertragswechsel vorbereiten:",
           "provider": "Anbieter:",
           "name": "Vertragsname:",
           "contract_number": "Vertragsnummer:",
           "contract_start": "Vertragsbeginn:",
           "billing_period_start": "Abrechnungszeitraum-Beginn:",
-          "billing_period_months": "Abrechnungszeitraum-Laufzeit (Monate):",
-          "contract_end": "Vertragsende:"
+          "billing_period_months": "Abrechnungszeitraum - Laufzeit (Monate):",
+          "contract_end": "Vertragsende:",
+          "service_location": "Verbrauchs-/Einspeisestelle:"
         },
         "submit": "Weiter"
       },
@@ -231,17 +259,19 @@
           "feed_in_price_input": "Einspeisevergütung (ct/kWh):",
           "feed_in_price_includes_vat": "Einspeisevergütung inklusive Mehrwertsteuer:",
           "next_base_price_input": "Grundpreis im neuen Abrechnungszeitraum (€/Jahr):",
-          "next_purchase_price_input": "Arbeitspreis im neuen Abrechnungszeitraum (ct/kWh):"
+          "next_purchase_price_input": "Arbeitspreis im neuen Abrechnungszeitraum (ct/kWh):",
+          "next_feed_in_price_input": "Einspeisevergütung im neuen Abrechnungszeitraum (ct/kWh):"
         },
         "submit": "Fertigstellen",
         "data_description": {
-          "next_base_price_input": "Optional. Es gilt dieselbe Mehrwertsteuer-Einstellung wie beim aktuellen Preis.",
-          "next_purchase_price_input": "Optional. Es gilt dieselbe Mehrwertsteuer-Einstellung wie beim aktuellen Preis."
+          "next_base_price_input": "Ohne neue Preisangabe gilt der aktuelle Preis. 0 ist als neuer Preis nur mit einem gültigen Vertragsende zulässig. Die Mehrwertsteuer-Einstellung bleibt gleich.",
+          "next_purchase_price_input": "Ohne neue Preisangabe gilt der aktuelle Preis. 0 ist als neuer Preis nur mit einem gültigen Vertragsende zulässig. Die Mehrwertsteuer-Einstellung bleibt gleich.",
+          "next_feed_in_price_input": "Ohne neue Preisangabe gilt der aktuelle Preis. 0 ist als neuer Preis nur mit einem gültigen Vertragsende zulässig. Die Mehrwertsteuer-Einstellung bleibt gleich."
         }
       },
       "booking_edit": {
         "title": "Zahlung erfassen oder bearbeiten",
-        "description": "Zuerst Zähler und Abrechnungsbereich zuordnen. Ungeklärte Altbuchungen werden erst nach dieser Zuordnung berücksichtigt.",
+        "description": "Wähle Zähler, Abrechnungsbereich, Vertrag und Zahlungsdatum. Bei datierten Vertragswechseln muss die Zuordnung zum Zahlungsdatum passen. Erfasste Zahlungen zählen ohne zusätzliche Freigabe. Änderungen werden historisiert.",
         "data": {
           "meter_id": "Logischer Zähler:",
           "direction": "Abrechnungsbereich:",
@@ -249,7 +279,8 @@
           "date": "Zahlungsdatum:",
           "amount": "Betrag in Euro:",
           "comment": "Kommentar (optional):",
-          "booking_type": "Zahlungsart:"
+          "booking_type": "Zahlungsart:",
+          "physical_segment_id": "Physischer Zähler (optional):"
         },
         "submit": "Änderungen speichern"
       },
@@ -307,16 +338,14 @@
           "reset_data": "Einzelne Datenbereiche zurücksetzen",
           "recorder_entities": "Verwendet Recorder – Entitäten",
           "database": "Datenbankverwaltung",
-          "period_reset_history": "Rücksetzungshistorie",
-          "data_management_back": "Zurück zum Hauptmenü",
-          "vm_back": "Zurück"
+          "period_reset_history": "Rücksetzungshistorie"
         }
       },
       "data_management_confirm": {
         "title": "Zurücksetzen bestätigen",
         "description": "**Warnung:** Die ausgewählten Änderungen lassen sich nicht einfach rückgängig machen. Prüfe vor der Bestätigung die betroffenen Bereiche.\n\n{details}",
         "data": {
-          "confirm": "Ich bestätige das Zurücksetzen der ausgewählten Bereiche:"
+          "confirm": "Ich bestätige das Zurücksetzen der ausgewählten Bereiche"
         },
         "submit": "Zurücksetzen"
       },
@@ -326,27 +355,30 @@
         "data": {
           "selected": "Vertrag:"
         },
-        "submit": "Weiter"
+        "submit": "Weiter",
+        "data_description": {
+          "selected": "Bitte eine Auswahl treffen."
+        }
       },
       "contract_delete_confirm": {
-        "title": "Vertrag löschen bestätigen",
-        "description": "Soll der ausgewählte Vertrag wirklich gelöscht werden?",
+        "title": "Vertrag archivieren bestätigen",
+        "description": "Soll der ausgewählte Vertrag wirklich archiviert werden? Die bisherigen Vertragsdaten und die Historie bleiben erhalten.",
         "data": {
-          "confirm": "Löschen bestätigen:"
+          "confirm": "Archivierung bestätigen"
         },
-        "submit": "Löschen"
+        "submit": "Archivieren"
       },
       "database_reset_confirm": {
         "title": "Datenbank zurücksetzen bestätigen",
         "description": "**Warnung:** Vor dem Zurücksetzen wird eine Datenbanksicherung erstellt. Gespeicherte Messwerte, Buchungen und Abrechnungen werden entfernt. Lesekopfprofile und die Home-Assistant-Konfiguration bleiben erhalten. Konfigurierte Zähler und Verträge können beim Neuladen erneut eingetragen werden.",
         "data": {
-          "confirm": "Ich bestätige das Zurücksetzen der Datenbank:"
+          "confirm": "Ich bestätige das Zurücksetzen der Datenbank"
         },
         "submit": "Fertigstellen"
       },
       "forecast": {
         "title": "Prognose & Zuverlässigkeit konfigurieren",
-        "description": "Prognosen je Zählerstand unabhängig aktivieren. Verbrauch und Einspeisung werden getrennt modelliert. Die astronomische Jahreszeit und Sonnenposition werden lokal anhand des Home-Assistant-Standorts berechnet.\n\n---\n\nEntitäten für eine höhere Zuverlässigkeit:\n\nDie folgenden fünf Wetter- und Umgebungsentitäten sind optional. Je nach Verfügbarkeit und Aktualität werden geeignete Messwerte in die Zuverlässigkeitsbewertung einbezogen. Nicht konfigurierte oder nicht verfügbare Entitäten blockieren die Prognose nicht. Sensoren, Zahlenentitäten und Zahlenhelfer sind auswählbar. Bei Entitäten ohne Einheit gilt die erwartete Einheit (°C, lx, Grad, mm, %). Für Niederschlag die seit Tagesbeginn aufsummierte Menge wählen, keinen Gesamtregenzähler und keine Niederschlagsvorhersage.",
+        "description": "Prognosen je Zählerstand unabhängig aktivieren. Verbrauch und Einspeisung werden getrennt modelliert. Die astronomische Jahreszeit und Sonnenposition werden lokal anhand des Home-Assistant-Standorts berechnet.\n\n---\n\nEntitäten für eine höhere Zuverlässigkeit:\n\nDie fünf folgenden Wetter- und Umgebungsentitäten sind optional. Aktuelle und geeignete Messwerte verbessern die Zuverlässigkeitsbewertung. Fehlende Werte beeinträchtigen die Verfügbarkeit der Prognose nicht.\n\nDu kannst Sensoren, Zahlenentitäten und Zahlenhelfer auswählen. Ohne angegebene Einheit wird die jeweils erwartete Einheit verwendet (°C, lx, Grad, mm, %).\n\nBeim Niederschlag bitte die Regenmenge seit Tagesbeginn auswählen, keinen Gesamtregenzähler und keine Niederschlagsvorhersage.",
         "data": {
           "enabled_forecasts": "Prognosen für folgende Zählerstände aktivieren:",
           "outdoor_temperature_entity": "Außentemperatur:",
@@ -359,7 +391,7 @@
       },
       "forecast_single": {
         "title": "Prognose & Zuverlässigkeit konfigurieren",
-        "description": "Prognosen je Zählerstand unabhängig aktivieren. Verbrauch und Einspeisung werden getrennt modelliert. Die astronomische Jahreszeit und Sonnenposition werden lokal anhand des Home-Assistant-Standorts berechnet.\n\n---\n\nEntitäten für eine höhere Zuverlässigkeit:\n\nDie folgenden fünf Wetter- und Umgebungsentitäten sind optional. Je nach Verfügbarkeit und Aktualität werden geeignete Messwerte in die Zuverlässigkeitsbewertung einbezogen. Nicht konfigurierte oder nicht verfügbare Entitäten blockieren die Prognose nicht. Sensoren, Zahlenentitäten und Zahlenhelfer sind auswählbar. Bei Entitäten ohne Einheit gilt die erwartete Einheit (°C, lx, Grad, mm, %). Für Niederschlag die seit Tagesbeginn aufsummierte Menge wählen, keinen Gesamtregenzähler und keine Niederschlagsvorhersage.",
+        "description": "Prognosen je Zählerstand unabhängig aktivieren. Verbrauch und Einspeisung werden getrennt modelliert. Die astronomische Jahreszeit und Sonnenposition werden lokal anhand des Home-Assistant-Standorts berechnet.\n\n---\n\nEntitäten für eine höhere Zuverlässigkeit:\n\nDie fünf folgenden Wetter- und Umgebungsentitäten sind optional. Aktuelle und geeignete Messwerte verbessern die Zuverlässigkeitsbewertung. Fehlende Werte beeinträchtigen die Verfügbarkeit der Prognose nicht.\n\nDu kannst Sensoren, Zahlenentitäten und Zahlenhelfer auswählen. Ohne angegebene Einheit wird die jeweils erwartete Einheit verwendet (°C, lx, Grad, mm, %).\n\nBeim Niederschlag bitte die Regenmenge seit Tagesbeginn auswählen, keinen Gesamtregenzähler und keine Niederschlagsvorhersage.",
         "data": {
           "enabled_forecasts": "Prognose für folgenden Zählerstand aktivieren:",
           "outdoor_temperature_entity": "Außentemperatur:",
@@ -455,9 +487,7 @@
         "description": "Wähle das gewünschte YAML-Format.",
         "menu_options": {
           "recorder_entities_plain": "Entitäten für recorder.yaml",
-          "recorder_entities_include": "Entitäten für Dateiname.yaml (include)",
-          "recorder_entities_back": "Zurück zur Datenverwaltung",
-          "vm_back": "Zurück"
+          "recorder_entities_include": "Entitäten für Dateiname.yaml (include)"
         }
       },
       "recorder_entities_plain": {
@@ -479,12 +509,27 @@
       "settlement": {
         "title": "Abrechnungen",
         "menu_options": {
+          "settlement_current": "Abrechnungen erstellen und verwalten",
+          "historical_statements": "Historische Abrechnungen",
+          "settlement_annual": "Jahresabrechnungen"
+        }
+      },
+      "settlement_current": {
+        "title": "Abrechnungen erstellen und verwalten",
+        "menu_options": {
           "settlement_create": "Abrechnung erstellen",
-          "settlement_view": "Abrechnung aufrufen",
-          "settlement_delete": "Abrechnungen löschen",
-          "automatic_settlement": "Automatische Abrechnung",
-          "settlement_back": "Zurück zum Hauptmenü",
-          "vm_back": "Zurück"
+          "settlement_view": "Abrechnung anzeigen",
+          "settlement_delete": "Abrechnungen löschen"
+        }
+      },
+      "settlement_annual": {
+        "title": "Jahresabrechnungen",
+        "menu_options": {
+          "settlement_cancel": "Jahresabrechnung stornieren",
+          "settlement_reopen": "Stornierte Jahresabrechnung wieder öffnen",
+          "settlement_split": "Jahresabrechnung in zwei Zeiträume aufteilen",
+          "settlement_batch": "Zählerstände mehrerer Jahresabrechnungen korrigieren",
+          "settlement_epoch": "Jahresabrechnungen nach Zählerrücksetzungen oder Überläufen korrigieren"
         }
       },
       "settlement_create": {
@@ -496,7 +541,7 @@
         "submit": "Weiter"
       },
       "settlement_view": {
-        "title": "Abrechnung aufrufen",
+        "title": "Abrechnung anzeigen",
         "description": "Wähle eine gespeicherte Abrechnung. Die gespeicherten Quelldaten werden unverändert angezeigt.",
         "data": {
           "settlement_id": "Abrechnung:"
@@ -525,7 +570,7 @@
         "title": "Zählertausch prüfen",
         "description": "{preview}\n\nPrüfe alle Angaben. Mit Weiter gelangst du zur abschließenden Bestätigung.",
         "data": {
-          "confirm_preview": "Angaben geprüft – weiter zur endgültigen Bestätigung:"
+          "confirm_preview": "Angaben geprüft – weiter zur endgültigen Bestätigung"
         },
         "submit": "Weiter"
       },
@@ -533,7 +578,7 @@
         "title": "Zählertausch endgültig durchführen",
         "description": "Der Tausch wird erst nach dieser ausdrücklichen Bestätigung gespeichert. Bei zwischenzeitlich geänderten Daten wird der Vorgang abgebrochen.",
         "data": {
-          "confirm_exchange": "Ich bestätige den Zählertausch endgültig:"
+          "confirm_exchange": "Ich bestätige den Zählertausch endgültig"
         },
         "submit": "Zählertausch durchführen"
       },
@@ -562,15 +607,17 @@
           "provider": "Anbieter:",
           "contract_number": "Vertragsnummer:",
           "contract_start": "Vertragsbeginn:",
+          "contract_end": "Vertragsende:",
           "billing_period_start": "Beginn Abrechnungszeitraum:",
-          "billing_period_months": "Abrechnungszeitraum in Monaten:",
+          "billing_period_months": "Abrechnungszeitraum - Laufzeit (Monate):",
           "vat_rate": "Mehrwertsteuer (%):",
           "base_price_net": "Grundpreis pro Jahr:",
           "purchase_price_net": "Arbeitspreis pro kWh:",
           "monthly_advance": "Monatlicher Abschlag:",
           "base_price_includes_vat": "Grundpreis inklusive Mehrwertsteuer:",
           "purchase_price_includes_vat": "Arbeitspreis inklusive Mehrwertsteuer:",
-          "monthly_advance_includes_vat": "Abschlag inklusive Mehrwertsteuer:"
+          "monthly_advance_includes_vat": "Abschlag inklusive Mehrwertsteuer:",
+          "service_location": "Verbrauchs-/Einspeisestelle:"
         },
         "submit": "Weiter"
       },
@@ -582,15 +629,17 @@
           "provider": "Anbieter:",
           "contract_number": "Vertragsnummer:",
           "contract_start": "Vertragsbeginn:",
+          "contract_end": "Vertragsende:",
           "billing_period_start": "Beginn Abrechnungszeitraum:",
-          "billing_period_months": "Abrechnungszeitraum in Monaten:",
+          "billing_period_months": "Abrechnungszeitraum - Laufzeit (Monate):",
           "vat_rate": "Mehrwertsteuer (%):",
           "base_price_net": "Grundpreis pro Jahr:",
           "feed_in_price_net": "Einspeisevergütung pro kWh:",
           "feed_in_monthly_advance": "Monatliche Einspeisezahlung:",
           "base_price_includes_vat": "Grundpreis inklusive Mehrwertsteuer:",
           "feed_in_price_includes_vat": "Einspeisevergütung inklusive Mehrwertsteuer:",
-          "monthly_advance_includes_vat": "Einspeisezahlung inklusive Mehrwertsteuer:"
+          "monthly_advance_includes_vat": "Einspeisezahlung inklusive Mehrwertsteuer:",
+          "service_location": "Verbrauchs-/Einspeisestelle:"
         },
         "submit": "Weiter"
       },
@@ -603,8 +652,8 @@
         "submit": "Weiter"
       },
       "setup_meter": {
-        "title": "Zähler konfigurieren",
-        "description": "Lege Messwert-Entitäten und Zählerstände zum Abrechnungsbeginn fest. Die Option für einen Zählertausch wurde bereits am Anfang des Assistenten festgelegt; Endzählerstände werden nur dann hier abgefragt. Bei einem kombinierten Zähler muss mindestens eine Messrichtung mit Zählerstand und Leistung konfiguriert sein.",
+        "title": "Stromzähler konfigurieren – Automatische Zählerablesung",
+        "description": "Lege die Zählernummer, Erfassungsart und Anfangszählerstände fest. Bei automatischer Erfassung wähle die passenden Messwert-Entitäten. Bei einem kombinierten Zähler muss mindestens eine Messrichtung vollständig konfiguriert sein.",
         "data": {
           "name": "Zählername:",
           "meter_number": "Zählernummer:",
@@ -618,7 +667,11 @@
           "exchange_end_consumption": "Endzählerstand Verbrauch (kWh):",
           "exchange_end_consumption_manual": "Endzählerstand Verbrauch manuell festgelegt:",
           "exchange_end_feed_in": "Endzählerstand Einspeisung (kWh):",
-          "exchange_end_feed_in_manual": "Endzählerstand Einspeisung manuell festgelegt:"
+          "exchange_end_feed_in_manual": "Endzählerstand Einspeisung manuell festgelegt:",
+          "consumption_manual": "Verbrauch manuell erfassen:",
+          "feed_in_manual": "Einspeisung manuell erfassen:",
+          "consumption_auto": "Verbrauch automatisch erfassen:",
+          "feed_in_auto": "Einspeisung automatisch erfassen:"
         },
         "submit": "Weiter"
       },
@@ -664,7 +717,7 @@
       },
       "settlement_delete": {
         "title": "Abrechnungen löschen",
-        "description": "Wähle eine oder mehrere gespeicherte Abrechnungen.",
+        "description": "Wähle eine oder mehrere gespeicherte Abrechnungen. Berechnete abgeschlossene Jahresabrechnungen können nur storniert werden.",
         "data": {
           "settlement_ids": "Zu löschende Abrechnungen:"
         },
@@ -674,7 +727,7 @@
         "title": "Löschung bestätigen",
         "description": "Folgende Abrechnungen werden gelöscht:\n\n{selected}",
         "data": {
-          "confirm": "Löschen bestätigen:"
+          "confirm": "Löschen bestätigen"
         },
         "submit": "Löschen"
       },
@@ -696,9 +749,9 @@
       },
       "booking_delete_confirm": {
         "title": "Buchung löschen",
-        "description": "Soll folgende Buchung wirklich gelöscht werden?\n{booking}",
+        "description": "Soll folgende Buchung aus der laufenden Berechnung entfernt werden? Die ursprüngliche Buchung bleibt im Änderungsprotokoll erhalten. Archivierte Abrechnungen ändern sich nicht.\n{booking}",
         "data": {
-          "confirm": "Ich bestätige das Löschen:"
+          "confirm": "Ich bestätige das Löschen"
         },
         "submit": "Buchung löschen"
       },
@@ -712,9 +765,12 @@
       },
       "meter_delete_confirm": {
         "title": "Zähler löschen bestätigen",
-        "description": "Möchtest du den folgenden {meter_status} Zähler wirklich löschen?\n{meter}",
+        "description": "Möchtest du den folgenden {meter_status} Zähler wirklich löschen?\n{meter}\nBei Zählern mit Vertragshistorie gib den ersten Tag ohne Zuordnung und die Endzählerstände an. Der Zähler wird archiviert, nicht gelöscht.",
         "data": {
-          "confirm": "Ich bestätige das Löschen des Zählers:"
+          "confirm": "Ich bestätige das Löschen des Zählers",
+          "assignment_retirement_date": "Erster Tag ohne Zuordnung:",
+          "assignment_consumption_reading": "Endzählerstand Verbrauch:",
+          "assignment_feed_in_reading": "Endzählerstand Einspeisung:"
         },
         "submit": "Löschen"
       },
@@ -745,7 +801,7 @@
           "feed_in_closing": "Einspeisung – Endzählerstand (kWh):",
           "feed_in_changes": "Einspeisung – Zählerstände bei Tarifwechsel (kWh):"
         },
-        "submit": "Abrechnung erstellen und öffnen"
+        "submit": "Fertigstellen"
       },
       "settlement_readings_next": {
         "title": "Zählerstände bestätigen",
@@ -764,7 +820,7 @@
       },
       "meter_exchange_unavailable": {
         "title": "Zählertausch",
-        "description": "Es werden mindestens ein kompatibler vorbereiteter neuer und ein aktiver Zähler benötigt.",
+        "description": "Für den Zählertausch benötigst du einen aktiven Zähler und mindestens einen vorbereiteten, kompatiblen Austauschzähler.",
         "submit": "Zurück"
       },
       "vm_notice": {
@@ -782,7 +838,7 @@
       },
       "meter_delete_success": {
         "title": "Zähler erfolgreich gelöscht",
-        "description": "Zähler erfolgreich gelöscht",
+        "description": "Der Zähler wurde aus der aktiven Konfiguration entfernt. Eine vorhandene gespeicherte Vertragshistorie bleibt erhalten.",
         "data": {},
         "submit": "OK"
       },
@@ -800,16 +856,14 @@
       },
       "automatic_settlement": {
         "title": "Automatische Abrechnung",
-        "description": "Der VerbrauchsMonitor erstellt und archiviert Abrechnungen automatisch am Ende des jeweiligen Abrechnungszeitraums. Bereits 30, 7 und 1 Tag vor Ablauf werden die benötigten Abrechnungsdaten auf Vollständigkeit und Gültigkeit geprüft. Zum Ende des Abrechnungszeitraums werden die maßgeblichen Zählerstände gespeichert und für den neuen Abrechnungszeitraum übernommen. Sollten benötigte Daten fehlen, erfolgt eine zeitlich begrenzte automatische Wiederholungsprüfung. Können die fehlenden Daten nicht ermittelt werden, wird die automatische Überprüfung gestoppt. Eine persistente Home-Assistant-Benachrichtigung informiert über die Ursache und die erforderlichen Maßnahmen. Bereits abgeschlossene Abrechnungen bleiben unverändert erhalten.",
+        "description": "Der VerbrauchsMonitor erstellt und archiviert Abrechnungen automatisch am Ende des jeweiligen Abrechnungszeitraums.\n\n**Vorbereitung der Abrechnung**\n\n30, 7 und 1 Tag vor Ablauf werden die benötigten Daten geprüft. Bei fehlenden Angaben erhältst Du eine persistente Home-Assistant-Benachrichtigung.\n\n**Abschluss des Abrechnungszeitraums**\n\nDer neue vertragliche Zeitraum beginnt auch dann, wenn der Abschluss noch aussteht. Ein unbestätigter Anfangszählerstand wird nicht geschätzt; betroffene Kosten und Prognosen sind bis zur Klärung nicht verfügbar.\n\n**Fehlende oder unvollständige Daten**\n\nDu erhältst beim ersten fehlgeschlagenen Abschluss sofort eine persistente Benachrichtigung. Die Prüfung wird zunächst begrenzt, danach täglich und nach dem Nachtragen oder Korrigieren von Zählerständen erneut ausgeführt. Dieselbe Benachrichtigung wird aktualisiert und nach erfolgreichem Abschluss entfernt.\n\n**Abrechnungshistorie**\n\nBereits abgeschlossene Abrechnungen bleiben unverändert erhalten.",
         "submit": "Zurück"
       },
       "database_backup": {
         "title": "Datenbank-Backup",
         "menu_options": {
           "database_backup_create": "Datenbank-Backup erstellen",
-          "database_backup_delete": "Datenbank-Backup löschen",
-          "database_backup_back": "Zurück",
-          "vm_back": "Zurück"
+          "database_backup_delete": "Datenbank-Backup löschen"
         }
       },
       "database_backup_create": {
@@ -834,7 +888,7 @@
         "title": "Backup löschen bestätigen",
         "description": "Möchtest du folgendes Datenbank-Backup wirklich löschen?\n\n**{backup}**",
         "data": {
-          "confirm": "Ich bestätige das Löschen des Backups:"
+          "confirm": "Ich bestätige das Löschen des Backups"
         },
         "submit": "Löschen"
       },
@@ -862,14 +916,6 @@
         "title": "Zählertausch abgeschlossen",
         "description": "Der Zählertausch wurde gespeichert und die Datenbankzuordnung überprüft.",
         "submit": "OK"
-      },
-      "meter_exchange_menu": {
-        "title": "Zählertausch",
-        "menu_options": {
-          "meter_exchange": "Zählertausch durchführen",
-          "reading_correction_select": "Zählerstände korrigieren",
-          "vm_back": "Zurück"
-        }
       },
       "reading_correction_select": {
         "title": "Zählerstände korrigieren – Schritt 1 von 3",
@@ -904,7 +950,7 @@
         "title": "Zählerstandskorrektur prüfen – Schritt 3 von 3",
         "description": "{preview}\n\nDie Korrektur wird dauerhaft historisiert. Neue Abrechnungen verwenden die korrigierten Werte. Bestehende Abrechnungsarchive und Rohmessdaten bleiben unverändert.",
         "data": {
-          "confirm_correction": "Angaben geprüft – Korrektur bestätigen:"
+          "confirm_correction": "Angaben geprüft – Korrektur bestätigen"
         },
         "submit": "Korrektur speichern"
       },
@@ -928,6 +974,785 @@
           "selected": "Zu bearbeitende Buchung:"
         },
         "submit": "Weiter"
+      },
+      "meter_assignment_boundary": {
+        "title": "Vertragswechsel dokumentieren",
+        "description": "{assignment}\n\nGib den tatsächlichen Stichtag (00:00 Uhr Ortszeit) und den zugehörigen Zählerstand in kWh an. Der alte Vertrag endet für diese Messrichtung am Vortag. Es werden keine historischen Zählerstände geschätzt.",
+        "data": {
+          "assignment_consumption_date": "Stichtag Verbrauch:",
+          "assignment_consumption_reading": "Zählerstand Verbrauch am Stichtag (kWh):",
+          "assignment_feed_in_date": "Stichtag Einspeisung:",
+          "assignment_feed_in_reading": "Zählerstand Einspeisung am Stichtag (kWh):"
+        },
+        "submit": "Fertigstellen"
+      },
+      "meter_assignment_success": {
+        "title": "Vertragszuordnung gespeichert",
+        "description": "Die Vertragszuordnung und ihre Änderungshistorie wurden gespeichert. Bisherige Messwerte und Zahlungen bleiben erhalten.",
+        "submit": "OK"
+      },
+      "contract_delete_mode": {
+        "title": "Vertrag löschen",
+        "description": "Wähle aus, wie der Vertrag gelöscht werden soll.",
+        "data": {
+          "delete_mode": "Aktion:"
+        },
+        "submit": "Weiter"
+      },
+      "contract_purge_confirm": {
+        "title": "Vertrag endgültig löschen",
+        "description": "{contract}\n\nSämtliche ausschließlich diesem Vertrag zugeordneten Daten werden dauerhaft gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden. Gib zur Bestätigung {word} ein.",
+        "data": {
+          "confirm_text": "Bestätigung:"
+        },
+        "submit": "Endgültig löschen"
+      },
+      "meter_reading_select": {
+        "title": "Zähler für manuelle Zählerstände auswählen",
+        "data": {
+          "selected": "Zähler, Vertrag und Abrechnungsbereich:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_reading_value": {
+        "title": "Zählerstand manuell eintragen",
+        "description": "Gib den kumulativen Zählerstand ein. Für eine aktuelle Ablesung ist keine Uhrzeit erforderlich; für eine frühere Ablesung gib den tatsächlichen Zeitpunkt an. Automatische Originalmesswerte bleiben unverändert.",
+        "data": {
+          "reading_date": "Datum:",
+          "specify_time": "Tatsächliche Uhrzeit angeben:",
+          "reading_time": "Uhrzeit:",
+          "reading": "Zählerstand (kWh):"
+        },
+        "submit": "Fertigstellen"
+      },
+      "meter_reading_list": {
+        "title": "Manuell eingetragene Zählerstände anzeigen",
+        "description": "{readings}",
+        "data": {
+          "page_action": "Seitennavigation:"
+        },
+        "submit": "OK"
+      },
+      "meter_reading_saved": {
+        "title": "Manueller Zählerstand gespeichert",
+        "description": "Die Änderung des manuell eingetragenen Zählerstands wurde in der Historie gespeichert.",
+        "submit": "OK"
+      },
+      "automatic_reading_select": {
+        "title": "Zähler für automatische Zählerstände auswählen",
+        "description": "Angezeigt werden nachweislich zugeordnete Messwerte aus Journal, SQLite und HA-Recorder. HA-Quell- und Recorder-Daten bleiben unverändert. Aktuelle Zählerstände und Berechnungsgrenzen sind geschützt.",
+        "data": {
+          "selected": "Zähler, Vertrag und Abrechnungsbereich:"
+        },
+        "submit": "Weiter"
+      },
+      "automatic_reading_target": {
+        "title": "Automatisch erfassten Zählerstand auswählen",
+        "description": "{page}",
+        "data": {
+          "target_id": "Automatisch erfasster Zählerstand:"
+        },
+        "submit": "Weiter"
+      },
+      "automatic_reading_correct": {
+        "title": "Automatisch erfassten Zählerstand korrigieren",
+        "description": "Bisheriger Zählerstand: {reading}",
+        "data": {
+          "reading": "Neuer Zählerstand (kWh):"
+        },
+        "submit": "Fertigstellen"
+      },
+      "automatic_reading_delete": {
+        "title": "Automatisch erfassten Zählerstand löschen",
+        "description": "Diesen Zählerstand löschen? {reading}",
+        "data": {
+          "confirm": "Löschen bestätigen"
+        },
+        "submit": "Löschen"
+      },
+      "automatic_reading_list": {
+        "title": "Automatisch erfasste Zählerstände anzeigen",
+        "description": "{readings}",
+        "data": {
+          "page_action": "Seitennavigation:"
+        },
+        "submit": "OK"
+      },
+      "automatic_reading_saved": {
+        "title": "Automatischer Zählerstand gespeichert",
+        "description": "Die Änderung wurde im lokalen Journal gespeichert. Der ursprüngliche Messwert und archivierte Abrechnungen bleiben erhalten. Die Prognose wird neu berechnet. Nicht korrigierbare Rohstatistiken werden für diesen Zähler nicht weiter als Lernbasis genutzt.",
+        "submit": "OK"
+      },
+      "meter_reading_target": {
+        "title": "Manuell eingetragenen Zählerstand auswählen",
+        "description": "{page}",
+        "data": {
+          "target_id": "Manuell eingetragener Zählerstand:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_reading_correct": {
+        "title": "Manuell eingetragenen Zählerstand korrigieren",
+        "description": "Bisheriger Zählerstand: {reading}",
+        "data": {
+          "reading": "Neuer Zählerstand (kWh):"
+        },
+        "submit": "Fertigstellen"
+      },
+      "meter_reading_delete": {
+        "title": "Manuell eingetragenen Zählerstand löschen",
+        "description": "Diesen Zählerstand löschen? {reading}",
+        "data": {
+          "confirm": "Löschen bestätigen"
+        },
+        "submit": "Löschen"
+      },
+      "automatic_reading_date": {
+        "title": "Zeitraum für automatische Zählerstände auswählen",
+        "description": "Wähle den Zeitraum aus, für den Du die verfügbaren automatischen Zählerstände anzeigen möchtest.",
+        "data": {
+          "from_date": "Von:",
+          "to_date": "Bis:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_assignment_select": {
+        "title": "Zähler und Abrechnungsbereich auswählen",
+        "description": "Wähle die bestehende Zuordnung, die Du ändern möchtest.",
+        "data": {
+          "selected": "Zähler · Abrechnungsbereich · aktueller Vertrag:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_assignment_target": {
+        "title": "Zielvertrag auswählen",
+        "description": "Es werden nur passende, vom bisherigen Vertrag abweichende Verträge angeboten.",
+        "data": {
+          "target_contract": "Neuer Vertrag:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_assignment_correction": {
+        "title": "Falsche Vertragszuordnung korrigieren",
+        "description": "{assignment}\n\nKorrigiere eine ursprünglich falsche Zuordnung rückwirkend. Zählerstände und archivierte Abrechnungen bleiben unverändert. Bestehende Buchungen werden nicht automatisch umgebucht. Bei unzureichenden Nachweisen wird die Korrektur gesperrt.",
+        "data": {
+          "confirm": "Rückwirkende Korrektur bestätigen"
+        },
+        "submit": "Fertigstellen"
+      },
+      "settlement_cancel": {
+        "title": "Jahresabrechnung stornieren",
+        "description": "Die ursprüngliche Abrechnung bleibt mit ihrer Nummer und allen Beträgen erhalten und wird als storniert gekennzeichnet. Buchungen, laufende Abrechnungs- und Kalenderperioden werden nicht verändert.",
+        "data": {
+          "settlement_id": "Abrechnung:",
+          "reason": "Grund der Stornierung:",
+          "confirm": "Stornierung bestätigen"
+        },
+        "submit": "Stornieren"
+      },
+      "settlement_reopen": {
+        "title": "Stornierte Jahresabrechnung wieder öffnen",
+        "description": "Öffne eine stornierte Abrechnung für eine manuelle Ersatzabrechnung. Erstelle sie anschließend über Abrechnung erstellen für denselben Zeitraum. Die äußeren Zählergrenzen und die Zuordnung müssen unverändert bleiben.",
+        "data": {
+          "settlement_id": "Abrechnung:",
+          "confirm": "Wiederöffnung bestätigen"
+        },
+        "submit": "Wieder öffnen"
+      },
+      "settlement_split": {
+        "title": "Jahresabrechnung in zwei Zeiträume aufteilen",
+        "description": "Wähle eine wieder geöffnete Abrechnung und den ersten Tag des zweiten Teilzeitraums. Vollständige physische Zählerwechsel sind zulässig; datierte Vertragszuordnungswechsel werden noch nicht unterstützt.",
+        "data": {
+          "settlement_id": "Abrechnung:",
+          "split_day": "Teilungsstichtag:"
+        },
+        "submit": "Weiter"
+      },
+      "settlement_split_readings": {
+        "title": "Zählerstände am Teilungsstichtag",
+        "description": "Gib die belegten Zählerstände am {day} in genau dieser Reihenfolge, getrennt durch Semikolon, ein. Ein vorhandener Tarifgrenzwert darf nicht geändert werden.\n\n{rows}",
+        "data": {
+          "readings": "Zählerstände (kWh):"
+        },
+        "submit": "Weiter"
+      },
+      "settlement_split_confirm": {
+        "title": "Aufteilung bestätigen",
+        "description": "Die ursprüngliche Abrechnung bleibt storniert erhalten. Beide Teilabrechnungen werden gemeinsam gespeichert. Die Summe entspricht der ursprünglichen Abrechnung; Buchungen und laufende Referenzen bleiben unverändert.\n\n{details}",
+        "data": {
+          "confirm": "Aufteilung bestätigen"
+        },
+        "submit": "Fertigstellen"
+      },
+      "setup_meter_manual": {
+        "title": "Stromzähler konfigurieren – Manuelle Zählerablesung",
+        "description": "Lege die Zählernummer, Erfassungsart und Anfangszählerstände fest. Bei automatischer Erfassung wähle die passenden Messwert-Entitäten. Bei einem kombinierten Zähler muss mindestens eine Messrichtung vollständig konfiguriert sein.",
+        "data": {
+          "name": "Zählername:",
+          "meter_number": "Zählernummer:",
+          "consumption_entity": "Entität Zählerstand Verbrauch:",
+          "previous_consumption_reading": "Zählerstand Abrechnungsbeginn Verbrauch (kWh):",
+          "consumption_power_entity": "Entität aktuelle Verbrauchsleistung:",
+          "feed_in_entity": "Entität Zählerstand Einspeisung:",
+          "previous_feed_in_reading": "Zählerstand Abrechnungsbeginn Einspeisung (kWh):",
+          "feed_in_power_entity": "Entität aktuelle Einspeiseleistung:",
+          "feed_in_directions": "Himmelsrichtungen der Einspeisung:",
+          "exchange_end_consumption": "Endzählerstand Verbrauch (kWh):",
+          "exchange_end_consumption_manual": "Endzählerstand Verbrauch manuell festgelegt:",
+          "exchange_end_feed_in": "Endzählerstand Einspeisung (kWh):",
+          "exchange_end_feed_in_manual": "Endzählerstand Einspeisung manuell festgelegt:",
+          "consumption_manual": "Verbrauch manuell erfassen:",
+          "feed_in_manual": "Einspeisung manuell erfassen:",
+          "consumption_auto": "Verbrauch automatisch erfassen:",
+          "feed_in_auto": "Einspeisung automatisch erfassen:"
+        },
+        "submit": "Weiter"
+      },
+      "topology_exchange": {
+        "title": "Physische Zähler wechseln",
+        "description": "Wähle die bisherigen physischen Zähler und die Anzahl neuer Zähler. Die logischen Abrechnungsbereiche bleiben erhalten.",
+        "data": {
+          "selected_groups": "Bisherige physische Zähler:",
+          "replacement_count": "Anzahl neuer physischer Zähler:",
+          "exchange_date": "Datum:",
+          "exchange_time": "Uhrzeit:"
+        },
+        "submit": "Weiter"
+      },
+      "topology_exchange_readings": {
+        "title": "Neue Zähler konfigurieren",
+        "description": "Gib die tatsächlich abgelesenen Wechselwerte ein. Wähle je Richtung die Erfassungsart. Bei einem Wechsel um 00:00 Uhr kannst du optional zugleich einen neuen Vertrag auswählen. Bei zwei gleichgerichteten Registern müssen beide weiterhin unabhängig messbar sein. Ein Summenzähler darf nicht doppelt verwendet werden.\n\n{registers}",
+        "data": {
+          "combined_number": "Neue Zählernummer:",
+          "consumption_number": "Neue Zählernummer – Verbrauch:",
+          "feed_in_number": "Neue Zählernummer – Einspeisung:",
+          "consumption_closing": "Verbrauch – Alter Endzählerstand (kWh):",
+          "consumption_opening": "Verbrauch – Neuer Anfangszählerstand (kWh):",
+          "consumption_manual": "Verbrauch – Manuelle Erfassung:",
+          "consumption_entity": "Verbrauch – Automatische Messquelle:",
+          "feed_in_closing": "Einspeisung – Alter Endzählerstand (kWh):",
+          "feed_in_opening": "Einspeisung – Neuer Anfangszählerstand (kWh):",
+          "feed_in_manual": "Einspeisung – Manuelle Erfassung:",
+          "feed_in_entity": "Einspeisung – Automatische Messquelle:",
+          "consumption_power_entity": "Verbrauch – Optionale Leistungsentität:",
+          "feed_in_power_entity": "Einspeisung – Optionale Leistungsentität:",
+          "consumption_target_contract": "Verbrauch – Neuer Vertrag (optional):",
+          "feed_in_target_contract": "Einspeisung – Neuer Vertrag (optional):",
+          "consumption_2_number": "Neue Zählernummer – Verbrauch 2:",
+          "consumption_2_closing": "Verbrauch 2 – Alter Endzählerstand (kWh):",
+          "consumption_2_opening": "Verbrauch 2 – Neuer Anfangszählerstand (kWh):",
+          "consumption_2_manual": "Verbrauch 2 – Manuelle Erfassung:",
+          "consumption_2_entity": "Verbrauch 2 – Automatische Messquelle:",
+          "consumption_2_power_entity": "Verbrauch 2 – Optionale Leistungsentität:",
+          "consumption_2_target_contract": "Verbrauch 2 – Neuer Vertrag (optional):",
+          "feed_in_2_number": "Neue Zählernummer – Einspeisung 2:",
+          "feed_in_2_closing": "Einspeisung 2 – Alter Endzählerstand (kWh):",
+          "feed_in_2_opening": "Einspeisung 2 – Neuer Anfangszählerstand (kWh):",
+          "feed_in_2_manual": "Einspeisung 2 – Manuelle Erfassung:",
+          "feed_in_2_entity": "Einspeisung 2 – Automatische Messquelle:",
+          "feed_in_2_power_entity": "Einspeisung 2 – Optionale Leistungsentität:",
+          "feed_in_2_target_contract": "Einspeisung 2 – Neuer Vertrag (optional):"
+        },
+        "submit": "Weiter"
+      },
+      "topology_exchange_confirm": {
+        "title": "Zählertausch bestätigen",
+        "description": "Die logischen Zähler und Buchungen bleiben erhalten. Prüfe die ausgewählten Zähler- und Vertragswechsel.\n\n{preview}",
+        "data": {
+          "confirm": "Zählertausch bestätigen"
+        },
+        "submit": "Zählertausch durchführen"
+      },
+      "source_switch": {
+        "title": "Erfassungsart oder Messquelle wechseln",
+        "description": "Wähle den Zählerstand. Der physische Zähler und die Vertragszuordnung bleiben unverändert.",
+        "data": {
+          "selected": "Zählerstand:"
+        },
+        "submit": "Weiter"
+      },
+      "source_switch_mode": {
+        "title": "Neue Erfassungsart auswählen",
+        "description": "Wähle die neue Erfassungsart.",
+        "data": {
+          "mode": "Erfassungsart:"
+        },
+        "submit": "Weiter"
+      },
+      "source_switch_boundary": {
+        "title": "Wechselmesswert erfassen",
+        "description": "Die neue Quelle muss denselben physischen Zählerstand liefern. Bei manueller Erfassung gib den tatsächlichen Messwert und Messzeitpunkt ein.",
+        "data": {
+          "reading": "Zählerstand (kWh):",
+          "measured_at": "Messzeitpunkt:",
+          "source_entity": "Neue Messquelle:"
+        },
+        "submit": "Weiter"
+      },
+      "source_switch_confirm": {
+        "title": "Erfassungswechsel bestätigen",
+        "description": "Bestätige, dass weiterhin derselbe physische Zählerstand erfasst wird.\n\n{preview}",
+        "data": {
+          "confirm": "Erfassungswechsel bestätigen"
+        },
+        "submit": "Speichern"
+      },
+      "source_switch_success": {
+        "title": "Erfassungswechsel gespeichert",
+        "description": "Die Messquelle wurde gewechselt. Bestehende Buchungen und Abrechnungen bleiben erhalten.",
+        "submit": "OK"
+      },
+      "contract_archive_success": {
+        "title": "Vertrag archiviert",
+        "description": "Der Vertrag wurde archiviert. Die Historie bleibt erhalten.",
+        "data": {},
+        "submit": "OK"
+      },
+      "booking_allocation_select": {
+        "title": "Zahlung aufteilen oder Zuordnung korrigieren",
+        "description": "Wähle die ursprüngliche Buchung. Originalbetrag und Zahlungsdatum bleiben in der Historie erhalten. Es werden keine Anteile geschätzt.",
+        "data": {
+          "selected": "Ursprüngliche Buchung:"
+        },
+        "submit": "Weiter"
+      },
+      "booking_allocation_share": {
+        "title": "Zahlungsanteil erfassen",
+        "description": "Anteil {number}\n\n{booking}\n\nVerbleibender Betrag: {remaining}\n\nGib den belegten Anteil für einen eigenständigen Abrechnungsbereich ein. Bei einer Zuordnungskorrektur gib den gesamten Betrag ein.",
+        "data": {
+          "target": "Abrechnungsbereich und Vertrag:",
+          "amount": "Anteil in Euro:"
+        },
+        "submit": "Weiter"
+      },
+      "booking_allocation_confirm": {
+        "title": "Zahlungszuordnung bestätigen",
+        "description": "{booking}\n\n{shares}\n\nDie ursprüngliche Buchung bleibt in der Historie und wird nicht erneut berechnet. Archivierte Abrechnungen bleiben unverändert.",
+        "data": {
+          "evidence": "Nachweis (z. B. Rechnungsreferenz):",
+          "confirm": "Ich bestätige die belegte Zuordnung."
+        },
+        "submit": "Fertigstellen"
+      },
+      "logical_topology": {
+        "title": "Logische Abrechnungsbereiche ändern",
+        "description": "Wähle einen Bereich zum Aufteilen oder zwei Bereiche zum Zusammenführen. Die bisherige Historie bleibt erhalten.\n\n{excluded}",
+        "data": {
+          "selected_meters": "Bisherige Abrechnungsbereiche:",
+          "effective_date": "Stichtag (00:00 Uhr):"
+        },
+        "submit": "Weiter"
+      },
+      "logical_topology_readings": {
+        "title": "Abrechnungsbereiche – Schritt 1 von 2",
+        "description": "Bisherige Bereiche: {predecessors}\n\nErgänze die belegten Endstände und den Grund der Änderung.",
+        "data": {
+          "evidence": "Beleg der Änderung und Zählerstände:",
+          "shared_finance": "Zeitabhängige Mitgliedschaft gemeinsamer Abschläge bestätigen:",
+          "old_1_consumption": "Bisheriger Bereich 1 – Verbrauch Endstand (kWh):",
+          "old_1_feed_in": "Bisheriger Bereich 1 – Einspeisung Endstand (kWh):",
+          "old_2_consumption": "Bisheriger Bereich 2 – Verbrauch Endstand (kWh):",
+          "old_2_feed_in": "Bisheriger Bereich 2 – Einspeisung Endstand (kWh):"
+        },
+        "submit": "Weiter"
+      },
+      "logical_topology_confirm": {
+        "title": "Änderung bestätigen",
+        "description": "Die bisherigen Bereiche werden beendet. Die neuen Bereiche beginnen am Stichtag; bisherige Zahlungen und Abrechnungen bleiben unverändert.\n\n{preview}",
+        "data": {
+          "confirm": "Änderung bestätigen"
+        },
+        "submit": "Fertigstellen"
+      },
+      "logical_topology_success": {
+        "title": "Änderung abgeschlossen",
+        "description": "Die neuen Abrechnungsbereiche und historischen Grenzen wurden gespeichert und geprüft.",
+        "submit": "OK"
+      },
+      "settlement_batch": {
+        "title": "Zählerstände mehrerer Jahresabrechnungen korrigieren",
+        "description": "Wähle lückenlos aufeinanderfolgende vollständige Jahresabrechnungen, auch unterschiedlicher Verträge. Eindeutige Messregister und übereinstimmende bisherige Grenzablesungen sind erforderlich.",
+        "data": {
+          "settlement_ids": "Abrechnungen:",
+          "reason": "Grund und Nachweis:"
+        },
+        "submit": "Weiter"
+      },
+      "settlement_batch_readings": {
+        "title": "Belegte Stichtagszählerstände",
+        "description": "Gib die belegten Zählerstände in der angezeigten Reihenfolge ein, getrennt durch Semikolon. Unveränderte Grenzwerte behalten ihren bisherigen Wert.\n\n{rows}",
+        "data": {
+          "readings": "Zählerstände (kWh):"
+        },
+        "submit": "Weiter"
+      },
+      "settlement_batch_confirm": {
+        "title": "Korrektur bestätigen",
+        "description": "Alle Ersatzabrechnungen werden gemeinsam gespeichert. Originalabrechnungen, Tarife, Buchungen und laufende Referenzen bleiben erhalten. Die Saldoänderung ist keine Zahlung.\n\n{details}",
+        "data": {
+          "confirm": "Belegte Korrektur bestätigen"
+        },
+        "submit": "Fertigstellen"
+      },
+      "historical_repair": {
+        "title": "Historische Zuordnung korrigieren",
+        "description": "Wähle eine widersprüchliche Zuordnung, eine historische Registergruppe, eine doppelte Register-ID oder eine archivierte Abrechnungsgrenze.",
+        "data": {
+          "selected": "Zuordnung:"
+        },
+        "submit": "Weiter"
+      },
+      "historical_repair_boundary": {
+        "title": "Historische Vertragsgrenze",
+        "description": "Gib das belegte Datum sowie End- und Anfangsstand ein. Ohne physischen Wechsel müssen beide Zählerstände gleich sein. Die letzte aktuelle Grenze bleibt erhalten.\n\n{details}",
+        "data": {
+          "boundary_date": "Stichtag:",
+          "closing": "Endstand (kWh):",
+          "opening": "Anfangsstand (kWh):",
+          "contract_id": "Bisheriger Vertrag:"
+        },
+        "submit": "Weiter"
+      },
+      "historical_repair_register": {
+        "title": "Historische Registergruppe",
+        "description": "Wähle ausschließlich die nachweislich zu demselben physischen Gerät gehörenden Register. Wähle entweder aktive oder ausgebaute Register, nicht beides. Aktive Register benötigen unabhängig dokumentierte Installationsdaten. Wähle ein einzelnes Register, um es separat zuzuordnen.",
+        "data": {
+          "segment_ids": "Register:"
+        },
+        "submit": "Weiter"
+      },
+      "historical_repair_evidence": {
+        "title": "Nachweis erfassen",
+        "description": "Gib die Belegreferenz und den Grund der Korrektur ein. Ohne eindeutige historische Nachweise darf die Zuordnung nicht geändert werden.",
+        "data": {
+          "reason": "Grund und Nachweis:"
+        },
+        "submit": "Weiter"
+      },
+      "historical_repair_confirm": {
+        "title": "Korrektur bestätigen",
+        "description": "Prüfe die Angaben. Originalabrechnungen, tatsächliche Zahlungen und erfasste Messwerte bleiben erhalten. Geänderte Abrechnungsreferenzen werden in der Vorschau angegeben. Widersprüchliche Nachweise verhindern die Änderung.\n\n{details}",
+        "data": {
+          "confirm": "Belegte Korrektur bestätigen"
+        },
+        "submit": "Fertigstellen"
+      },
+      "historical_repair_coordinated": {
+        "title": "Archivierte Abrechnungsgrenze korrigieren",
+        "description": "Gib das belegte Grenzdatum und den Grenzstand ein. Bei einer äußeren Grenze gib zusätzlich den belegten aktuellen Stand ein. Wenn der Vertragsperiodenplan ebenfalls falsch ist, aktiviere seine Korrektur und gib die belegten Vertragsdaten ein. Ohne Aktivierung bleiben diese Daten unverändert. Gemeinsame oder mehrdeutige Abrechnungsbereiche bleiben geschützt.\n\n{details}",
+        "data": {
+          "new_date": "Korrigiertes Datum:",
+          "reading": "Grenzstand (kWh):",
+          "current_reading": "Belegter aktueller Stand (kWh):",
+          "adjust_period_plan": "Vertragsperiodenplan gleichzeitig korrigieren:",
+          "contract_start": "Vertragsbeginn:",
+          "billing_period_start": "Abrechnungsbeginn:",
+          "contract_end": "Vertragsende:",
+          "billing_period_months": "Abrechnungszeitraum - Laufzeit (Monate):"
+        },
+        "submit": "Weiter"
+      },
+      "booking_batch_select": {
+        "title": "Zahlungen zur gemeinsamen Korrektur auswählen",
+        "description": "Wähle mindestens zwei ursprüngliche Zahlungen. Vor der abschließenden Bestätigung wird keine Buchung geändert.",
+        "data": {
+          "selected": "Ursprüngliche Zahlungen:"
+        },
+        "submit": "Weiter"
+      },
+      "booking_batch_evidence": {
+        "title": "Zahlungszuordnung belegen",
+        "description": "Zahlung {number} von {total}\n\n{booking}\n\nZiel: {target}",
+        "data": {
+          "evidence": "Nachweis:"
+        },
+        "submit": "Weiter"
+      },
+      "booking_batch_confirm": {
+        "title": "Alle Zahlungskorrekturen bestätigen",
+        "description": "{details}\n\nAlle Zuordnungen werden gemeinsam oder keine gespeichert. Ursprüngliche Zahlungen und bestehende Archivabrechnungen bleiben erhalten.",
+        "data": {
+          "confirm": "Ich bestätige alle belegten Zuordnungen."
+        },
+        "submit": "Fertigstellen"
+      },
+      "settlement_epoch": {
+        "title": "Historische Registerkorrektur",
+        "description": "Wähle die vollständige Jahresabrechnung und dokumentiere den Grund. Die ursprüngliche Abrechnung und die laufenden Zähler bleiben unverändert. Ersetzen oder Widerrufen setzt eine bereits korrigierte Abrechnung voraus. Alle vorgemerkten Korrekturen werden erst nach der gemeinsamen Bestätigung gespeichert.\n\n{details}",
+        "data": {
+          "settlement_id": "Abrechnung:",
+          "reason": "Grund der Korrektur:",
+          "revision_mode": "Art der Korrektur:",
+          "add_archive": "Anschließend weitere Abrechnung vormerken:"
+        },
+        "submit": "Weiter"
+      },
+      "settlement_epoch_event": {
+        "title": "Registerereignis dokumentieren",
+        "description": "Abrechnungszeitzone: {timezone}. Gib Zeitpunkte im ISO-Format mit UTC-Abweichung an (z. B. 2025-03-01T12:00:00+01:00). Bei Reset müssen beide Werte unmittelbar am gleichen Zeitpunkt belegt sein; Ende bleibt dann leer. Bei Überlauf gib zusätzlich Registerumfang (Wert unmittelbar nach dem höchsten darstellbaren Stand) und belegte Anzahl an. Bei mehreren Überläufen ist der Beobachtungszeitraum erforderlich. Keine geschätzten Werte.\n\n{details}",
+        "data": {
+          "segment_id": "Physisches Messregister:",
+          "kind": "Ereignisart:",
+          "start_at": "Zeitpunkt vor dem Ereignis:",
+          "end_at": "Zeitpunkt danach (bei Bedarf):",
+          "before": "Zählerstand vorher (kWh):",
+          "after": "Zählerstand nachher (kWh):",
+          "modulus": "Registerumfang (nur Überlauf, kWh):",
+          "wraps": "Anzahl Überläufe (nur Überlauf):",
+          "evidence": "Nachweis des Ereignisses:",
+          "add_another": "Weiteres Ereignis hinzufügen:"
+        },
+        "submit": "Weiter"
+      },
+      "settlement_epoch_confirm": {
+        "title": "Registerkorrektur bestätigen",
+        "description": "Prüfe die korrigierten Energiemengen, Salden und Nachweise. Alle Ersatzabrechnungen werden erst nach gemeinsamer Bestätigung gespeichert. Es wird keine Zahlung gebucht und kein laufender Zähler verändert.\n\n{details}",
+        "data": {
+          "confirm": "Belegte Korrektur bestätigen"
+        },
+        "submit": "Fertigstellen"
+      },
+      "meter_epoch_select": {
+        "title": "Messjournal auswählen",
+        "description": "Wähle die eindeutige physische Installation.",
+        "data": {
+          "selected": "Physischer Zähler und Messrichtung:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_epoch_mode": {
+        "title": "Historische Nachweise",
+        "description": "{details}",
+        "data": {
+          "target": "Nachweis:",
+          "mode": "Aktion:",
+          "reason": "Begründung:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_epoch_window": {
+        "title": "Belegter Messzeitraum",
+        "description": "Gib tatsächliche Zeitpunkte und Originalzählerstände ein. Keine Schätzwerte verwenden.",
+        "data": {
+          "start_at": "Beginn (ISO 8601 mit Zeitzone):",
+          "end_at": "Ende (ISO 8601 mit Zeitzone):",
+          "opening": "Anfangsstand (kWh):",
+          "closing": "Endstand (kWh):"
+        },
+        "submit": "Weiter"
+      },
+      "meter_epoch_event": {
+        "title": "Registerereignis",
+        "description": "Erfasse einen belegten Reset oder Überlauf. Bei einem Reset sind Beginn und Ende identisch.\n\n{details}",
+        "data": {
+          "kind": "Ereignisart:",
+          "start_at": "Beginn (ISO 8601 mit Zeitzone):",
+          "end_at": "Ende (ISO 8601 mit Zeitzone):",
+          "before": "Stand vorher (kWh):",
+          "after": "Stand nachher (kWh):",
+          "modulus": "Registerumfang (kWh, nur Überlauf):",
+          "wraps": "Anzahl Überläufe (nur Überlauf):",
+          "evidence": "Ereignisnachweis:",
+          "add_another": "Weiteren Eintrag hinzufügen:",
+          "add_observation": "Weitere Originalmesswerte erfassen:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_epoch_observation": {
+        "title": "Originalmesswert",
+        "description": "Erfasse zusätzliche belegte Messwerte.\n\n{details}",
+        "data": {
+          "observed_at": "Messzeitpunkt (ISO 8601 mit Zeitzone):",
+          "value": "Originalmesswert (kWh):",
+          "source": "Herkunft des Messwerts:",
+          "add_another": "Weiteren Eintrag hinzufügen:"
+        },
+        "submit": "Weiter"
+      },
+      "meter_epoch_confirm": {
+        "title": "Historischen Nachweis bestätigen",
+        "description": "{details}\n\nBestätige den ausgewählten Umfang. Originalnachweise und ursprüngliche Abrechnungen bleiben erhalten.",
+        "data": {
+          "apply_archives": "Betroffene Abrechnungen gemeinsam korrigieren:",
+          "confirm": "Nachweis verbindlich speichern"
+        },
+        "submit": "Fertigstellen"
+      },
+      "meter_epoch_saved": {
+        "title": "Nachweis gespeichert",
+        "description": "Die ursprünglichen Messdaten und Abrechnungen bleiben erhalten.\n\n{details}",
+        "submit": "OK"
+      },
+      "historical_statements": {
+        "title": "Historische Abrechnungen",
+        "description": "Wähle die gewünschte Aktion für historische Originalabrechnungen.",
+        "menu_options": {
+          "historical_statement_new": "Historische Abrechnung erfassen",
+          "historical_statement_manage_edit": "Historische Abrechnung bearbeiten",
+          "historical_statement_manage_delete": "Historische Abrechnungen löschen"
+        }
+      },
+      "historical_statement_select": {
+        "title": "Historische Abrechnung auswählen",
+        "data": {
+          "settlement_id": "Abrechnung:"
+        },
+        "submit": "Weiter"
+      },
+      "historical_statement_edit": {
+        "title": "Historische Abrechnung erfassen",
+        "description": "Vertrag und Abrechnungszeitraum sind erforderlich. Ergänze nur bekannte Angaben der Originalabrechnung.",
+        "data": {
+          "contract_id": "Vertrag:",
+          "period_start": "Beginn:",
+          "period_end": "Ende:",
+          "invoice_date": "Abrechnungsdatum:",
+          "invoice_number": "Original-Abrechnungsnummer:",
+          "meter_number": "Zählernummer:",
+          "opening": "Anfangszählerstand (kWh):",
+          "closing": "Endzählerstand (kWh):",
+          "energy": "Verbrauch / Einspeisung (kWh):",
+          "rate": "Arbeitspreis / Einspeisevergütung (ct/kWh):",
+          "base": "Grundpreis im Zeitraum (€):",
+          "vat": "Mehrwertsteuer (%):",
+          "net": "Nettobetrag (€):",
+          "gross": "Bruttobetrag (€):",
+          "advances": "Geleistete / erhaltene Abschläge (€):",
+          "other": "Weitere Zahlungen / Korrekturen (€):",
+          "balance": "Guthaben (+) / Nachzahlung (−) (€):",
+          "notes": "Bemerkungen:"
+        },
+        "submit": "Fertigstellen"
+      },
+      "historical_statement_delete": {
+        "title": "Historische Abrechnung löschen",
+        "description": "{statement}",
+        "data": {
+          "confirm": "Abrechnung endgültig löschen"
+        },
+        "submit": "Löschen"
+      },
+      "logical_topology_successors": {
+        "title": "Abrechnungsbereiche – Schritt 2 von 2",
+        "description": "Konfiguriere die neuen Abrechnungsbereiche.",
+        "data": {
+          "new_1_name": "Neuer Bereich 1 – Name:",
+          "new_1_number": "Neuer Bereich 1 – Zählernummer:",
+          "new_1_consumption_contract": "Neuer Bereich 1 – Verbrauch – Vertrag:",
+          "new_1_consumption_opening": "Neuer Bereich 1 – Verbrauch – Anfangsstand (kWh):",
+          "new_1_consumption_manual": "Neuer Bereich 1 – Verbrauch – Manuelle Erfassung:",
+          "new_1_consumption_entity": "Neuer Bereich 1 – Verbrauch – Messentität:",
+          "new_1_feed_in_contract": "Neuer Bereich 1 – Einspeisung – Vertrag:",
+          "new_1_feed_in_opening": "Neuer Bereich 1 – Einspeisung – Anfangsstand (kWh):",
+          "new_1_feed_in_manual": "Neuer Bereich 1 – Einspeisung – Manuelle Erfassung:",
+          "new_1_feed_in_entity": "Neuer Bereich 1 – Einspeisung – Messentität:",
+          "new_2_name": "Neuer Bereich 2 – Name:",
+          "new_2_number": "Neuer Bereich 2 – Zählernummer:",
+          "new_2_consumption_contract": "Neuer Bereich 2 – Verbrauch – Vertrag:",
+          "new_2_consumption_opening": "Neuer Bereich 2 – Verbrauch – Anfangsstand (kWh):",
+          "new_2_consumption_manual": "Neuer Bereich 2 – Verbrauch – Manuelle Erfassung:",
+          "new_2_consumption_entity": "Neuer Bereich 2 – Verbrauch – Messentität:",
+          "new_2_feed_in_contract": "Neuer Bereich 2 – Einspeisung – Vertrag:",
+          "new_2_feed_in_opening": "Neuer Bereich 2 – Einspeisung – Anfangsstand (kWh):",
+          "new_2_feed_in_manual": "Neuer Bereich 2 – Einspeisung – Manuelle Erfassung:",
+          "new_2_feed_in_entity": "Neuer Bereich 2 – Einspeisung – Messentität:"
+        },
+        "submit": "Weiter"
+      },
+      "historical_statement_modify": {
+        "title": "Historische Abrechnung bearbeiten",
+        "description": "Vertrag und Abrechnungszeitraum sind erforderlich. Ergänze nur bekannte Angaben der Originalabrechnung.",
+        "data": {
+          "contract_id": "Vertrag:",
+          "period_start": "Beginn:",
+          "period_end": "Ende:",
+          "invoice_date": "Abrechnungsdatum:",
+          "invoice_number": "Original-Abrechnungsnummer:",
+          "meter_number": "Zählernummer:",
+          "opening": "Anfangszählerstand (kWh):",
+          "closing": "Endzählerstand (kWh):",
+          "energy": "Verbrauch / Einspeisung (kWh):",
+          "rate": "Arbeitspreis / Einspeisevergütung (ct/kWh):",
+          "base": "Grundpreis im Zeitraum (€):",
+          "vat": "Mehrwertsteuer (%):",
+          "net": "Nettobetrag (€):",
+          "gross": "Bruttobetrag (€):",
+          "advances": "Geleistete / erhaltene Abschläge (€):",
+          "other": "Weitere Zahlungen / Korrekturen (€):",
+          "balance": "Guthaben (+) / Nachzahlung (−) (€):",
+          "notes": "Bemerkungen:"
+        },
+        "submit": "Fertigstellen"
+      },
+      "contract_tariff_period": {
+        "title": "Abrechnungszeitraum auswählen",
+        "description": "Wähle einen Abrechnungszeitraum.",
+        "data": {
+          "period": "Abrechnungszeitraum:"
+        },
+        "submit": "Weiter",
+        "data_description": {
+          "period": "Bitte eine Auswahl treffen."
+        }
+      },
+      "contract_tariff_segments": {
+        "title": "Zeitabschnitte auswählen",
+        "description": "Wähle einen oder mehrere Zeitabschnitte. Innerhalb eines Abschnitts sind sämtliche Tarifdaten identisch.",
+        "data": {
+          "segments": "Zeitabschnitte:"
+        },
+        "submit": "Weiter",
+        "data_description": {
+          "segments": "Bitte eine Auswahl treffen."
+        }
+      },
+      "contract_tariff_fields": {
+        "title": "Tarifdaten auswählen",
+        "description": "{page} / {pages}: {period}\nWähle die zu korrigierenden Tarifdaten.",
+        "data": {
+          "price_fields": "Tarifdaten:"
+        },
+        "submit": "Weiter",
+        "data_description": {
+          "price_fields": "Bitte eine Auswahl treffen."
+        }
+      },
+      "contract_tariff_values": {
+        "title": "Tarifdaten korrigieren",
+        "description": "{page} / {pages}: {period}\nGib die korrigierten Beträge an und lege fest, ob die Mehrwertsteuer enthalten ist. Bereits gezahlte Beträge bleiben unverändert.",
+        "data": {
+          "correction_start": "Beginn:",
+          "correction_end": "Ende:",
+          "vat_rate": "Mehrwertsteuer (%):",
+          "adopt_vat_rate": "Korrigierten Wert auch für den Vertrag übernehmen:",
+          "purchase_price_net": "Arbeitspreis (ct/kWh):",
+          "adopt_purchase_price_net": "Korrigierten Wert auch für den Vertrag übernehmen:",
+          "base_price_net": "Grundpreis (€/Jahr):",
+          "adopt_base_price_net": "Korrigierten Wert auch für den Vertrag übernehmen:",
+          "feed_in_price_net": "Einspeisevergütung (ct/kWh):",
+          "adopt_feed_in_price_net": "Korrigierten Wert auch für den Vertrag übernehmen:",
+          "feed_in_base_price_net": "Grundpreis Einspeisung (€/Jahr):",
+          "adopt_feed_in_base_price_net": "Korrigierten Wert auch für den Vertrag übernehmen:",
+          "purchase_price_net_gross": "Betrag inklusive Mehrwertsteuer:",
+          "base_price_net_gross": "Betrag inklusive Mehrwertsteuer:",
+          "feed_in_price_net_gross": "Betrag inklusive Mehrwertsteuer:",
+          "feed_in_base_price_net_gross": "Betrag inklusive Mehrwertsteuer:"
+        },
+        "submit": "Weiter"
+      },
+      "contract_tariff_confirm": {
+        "title": "Tarifkorrektur übernehmen",
+        "description": "Prüfe die Tarifkorrektur. Originalabrechnungen bleiben erhalten. {details}",
+        "data": {
+          "confirm": "Preiskorrektur übernehmen"
+        },
+        "submit": "Fertigstellen"
+      },
+      "meter_type": {
+        "title": "Zähler & Zählerstände",
+        "menu_options": {
+          "meters": "Strom"
+        }
       }
     },
     "error": {
@@ -937,6 +1762,9 @@
       "invalid_contract": "Der ausgewählte Vertrag ist nicht vorhanden.",
       "select_contract": "Bitte zuerst einen Vertrag auswählen.",
       "required_identity": "Anbieter, Vertragsname und Vertragsnummer sind Pflichtfelder.",
+      "invalid_contract_end": "Gib ein gültiges Vertragsende ein.",
+      "contract_end_before_start": "Das Vertragsende darf nicht vor dem Vertragsbeginn liegen.",
+      "billing_start_outside_contract": "Der Abrechnungsbeginn muss innerhalb der Vertragslaufzeit liegen.",
       "invalid_contract_start": "Gib einen gültigen Vertragsbeginn ein.",
       "no_meters": "Es ist noch kein Zähler vorhanden. Lege zuerst einen neuen Zähler an.",
       "invalid_reading": "Bitte einen gültigen Zählerstand eingeben. Verwende ein Komma für Nachkommastellen.",
@@ -983,13 +1811,52 @@
       "settlement_reading_required": "Gib einen gültigen Zählerstand in kWh ein.",
       "settlement_tariff_readings_required": "Gib für jeden angezeigten Tarifwechsel einen gültigen Zählerstand ein.",
       "settlement_reading_decreased": "Die Zählerstände dürfen ohne Zählerwechsel nicht sinken.",
-      "invalid_next_period_tariff": "Prüfe die Preise und den Start des nächsten Abrechnungszeitraums.",
+      "invalid_next_period_tariff": "Gib gültige Folgepreise ein. Ein neuer Preis von 0 ist nur mit einem gültigen Vertragsende zulässig.",
       "meter_entity_not_found": "Die Entitäts-ID ist nicht vorhanden.",
       "meter_entity_unit_invalid": "Die Einheit der Entität passt nicht zur Energie- oder Leistungsmessung dieses Feldes.",
       "backup_selection_invalid": "Wähle ein vorhandenes Backup aus.",
       "reading_correction_invalid": "Bitte gültige, widerspruchsfreie Zählerstände und eine Begründung eingeben. Mindestens ein Wert muss geändert werden.",
       "complete_measurement_direction": "Gib für mindestens eine Messrichtung Zählerstand und Leistung an.",
-      "power_requires_counter": "Wähle die zugehörige Zählerstandsentität aus."
+      "power_requires_counter": "Wähle die zugehörige Zählerstandsentität aus.",
+      "assignment_invalid_selection": "Die Vertragszuordnung ist ungültig oder widersprüchlich. Bereits zugeordnete Messrichtungen dürfen nicht ohne dokumentierten Wechsel entfernt werden.",
+      "assignment_history_protected": "Die gespeicherte Vertragszuordnung muss vor diesem Vorgang abgeschlossen und erhalten werden.",
+      "assignment_invalid_boundary": "Stichtag oder Grenzablesung ist ungültig oder nicht mit der gespeicherten Historie vereinbar. Vertrags- und Zählerwechsel sowie Standkorrekturen bitte getrennt durchführen.",
+      "assignment_contract_period_conflict": "Der geänderte Vertragszeitraum oder Abrechnungsbereich würde eine bestätigte historische Zuordnung ausschließen.",
+      "contract_purge_confirmation": "Gib das Bestätigungswort ein.",
+      "contract_purge_history": "Dieser Vertrag besitzt noch Verweise in der Zählerhistorie. Die endgültige Löschung ist zum Schutz gemeinsamer Messwerte gesperrt.",
+      "manual_source_invalid": "Wähle genau eine Erfassungsart und gib bei manueller Erfassung einen gültigen Anfangsstand ein.",
+      "manual_reading_invalid": "Ungültiger Zählerstand oder Zeitpunkt. Prüfe die Reihenfolge der Ablesungen und die Bestätigung.",
+      "manual_source_transition_unsupported": "Verwende den Menüpunkt „Erfassungsart oder Messquelle wechseln“.",
+      "automatic_reading_protected": "Dieser Zählerstand ist aktuell oder möglicherweise eine Berechnungsgrenze. Er kann in diesem Dialog nicht sicher geändert werden. Nutze gegebenenfalls die dafür vorgesehene Abrechnungs- oder Zählertauschkorrektur.",
+      "automatic_reading_date_invalid": "Wähle einen gültigen Zeitraum innerhalb des verfügbaren Messverlaufs.",
+      "automatic_reading_invalid": "Ungültiger oder nicht mehr aktueller Messwert. Prüfe den ausgewählten Eintrag, den neuen Zählerstand und die Bestätigung.",
+      "assignment_locked": "Verwende die separate Korrektur der Vertragszuordnung oder den Vertragswechsel. Hier darf keine bestehende Vertragszuordnung geändert werden.",
+      "assignment_correction_blocked": "Korrektur nicht möglich: Anfangsstände, Abrechnungszeiträume, historische Zuordnungen oder Buchungen müssen abgeglichen werden. Es wurden keine Daten geändert.",
+      "settlement_lifecycle_invalid": "Die Abrechnungsaktion ist in diesem Zustand nicht möglich. Prüfe den Zeitraum und vorhandene Abrechnungen.",
+      "settlement_reason_required": "Gib einen Stornierungsgrund ein.",
+      "settlement_boundary_changed": "Die historischen Zählergrenzen oder Zuordnungen stimmen nicht überein. Eine Ersatzabrechnung ist so nicht möglich.",
+      "settlement_split_unsupported": "Dieser Zeitraum kann nicht sicher aufgeteilt werden. Prüfe den Stichtag, die Zählerwechsel und die historische Vertragszuordnung.",
+      "settlement_split_readings": "Gib für jede Messrichtung einen gültigen belegten Stichtagswert ein. Bestehende Grenzwerte müssen übereinstimmen.",
+      "settlement_split_totals": "Die Teilbeträge stimmen nicht mit der eingefrorenen Abrechnung überein. Es wurde nichts gespeichert.",
+      "settlement_selection_empty": "Mindestens einen Zähler für die Abrechnung auswählen.",
+      "settlement_selection_annual": "In diesem Abrechnungsschritt kann kein weiterer Zähler übersprungen werden.",
+      "settlement_selection_shared": "Die gemeinsame Zahlungszuordnung ist nicht eindeutig oder hat sich seit dem Teilabschluss geändert. Prüfe die Zuordnung vor dem Fortsetzen.",
+      "settlement_unresolved_payment": "Eine erfasste Zahlung ist diesem Abrechnungsbereich noch nicht eindeutig zugeordnet. Bitte die Buchungszuordnung prüfen.",
+      "settlement_physical_payment_unallocated": "Zahlungen oder Ablesewerte können den physischen Zählern nicht eindeutig zugeordnet werden. Die gesamte Wechselkette abrechnen oder Zuordnung prüfen.",
+      "settlement_physical_scope_unsupported": "Die historische Gerätezuordnung ist für eine separate Abrechnung nicht eindeutig.",
+      "topology_invalid": "Prüfe die ausgewählten Zähler, Messrichtungen, Quellen und tatsächlichen Wechselwerte.",
+      "topology_locked": "Diese Zählernummer oder bestätigte Wechselgrenze ist durch die Zählerhistorie geschützt.",
+      "source_switch_invalid": "Der Wechsel benötigt einen gültigen, nicht rückläufigen Zählerstand desselben physischen Zählers. Prüfe Messquelle und Messzeitpunkt.",
+      "automatic_reading_unavailable": "Der ausgewählte Zählerstand ist nicht mehr verfügbar. Bitte wähle einen anderen Zählerstand aus.",
+      "invalid_allocation": "Die Aufteilung ist ungültig. Prüfe den Originalbetrag, den Nachweis, das Datum und die unterschiedlichen Zuordnungen.",
+      "logical_topology_invalid": "Die Änderung ist nicht eindeutig belegt oder die Eingaben sind ungültig.",
+      "settlement_batch_unsupported": "Die Korrektur ist nicht eindeutig nachweisbar. Prüfe Abrechnungen, Zählerstände, Identität und Nachweis. Es wurde nichts gespeichert.",
+      "historical_repair_invalid": "Die Korrektur ist nicht eindeutig belegt oder widerspricht gespeicherten Abrechnungen, Buchungen oder Messwerten. Es wurden keine ungesicherten Änderungen vorgenommen.",
+      "settlement_epoch_unsupported": "Die Registerkorrektur ist nicht eindeutig belegbar oder wird für diese Abrechnung noch nicht unterstützt. Prüfe Zeitpunkte, Zählerstände, Registerumfang und Nachweis. Es wurde nichts gespeichert.",
+      "journal_epoch_invalid": "Nachweis ungültig, widersprüchlich oder nicht mehr aktuell.",
+      "historical_statement_invalid": "Angaben ungültig, doppelt oder inzwischen geändert.",
+      "tariff_correction_evidence": "Eine eindeutige historische Zählerstands- oder Abrechnungsevidenz fehlt, die Auswahl ist nicht unterstützt oder der Datenstand wurde geändert. Es wurde keine unbestätigte Änderung übernommen.",
+      "tariff_select_segments": "Entweder den gesamten Abrechnungszeitraum oder einzelne Zeitabschnitte auswählen."
     },
     "abort": {
       "missing_billing_start": "Für den ausgewählten Stromzähler ist kein Abrechnungsbeginn hinterlegt.",
@@ -1005,7 +1872,13 @@
       "no_bookings": "Es sind keine Buchungen vorhanden.",
       "settlement_no_meters": "Diesem Vertrag sind keine Zählerrichtungen zugeordnet.",
       "exchange_commit_failed": "Der Zählertausch konnte nicht abschließend geprüft werden. Nicht ungeprüft wiederholen; Protokoll prüfen und Home Assistant zur Wiederherstellung neu starten.",
-      "settlement_invalid_sources": "Zählerstände, Zählerwechsel oder Tarife ergeben keine vollständige Abrechnung."
+      "settlement_invalid_sources": "Zählerstände, Zählerwechsel oder Tarife ergeben keine vollständige Abrechnung.",
+      "assignment_locked": "Verwende die separate Korrektur der Vertragszuordnung oder den Vertragswechsel. Hier darf keine bestehende Vertragszuordnung geändert werden.",
+      "journal_epoch_no_journals": "Keine geeigneten Messjournale vorhanden.",
+      "assignment_no_successor": "Kein geeigneter Nachfolgevertrag vorhanden. Lege unter Vertragsdaten einen neuen Vertrag an und bereite ihn für den Vertragswechsel vor.",
+      "assignment_no_target": "Kein geeigneter anderer Vertrag vorhanden.",
+      "historical_repair_no_candidates": "Es wurden keine historischen Zuordnungen gefunden, die korrigiert werden können.",
+      "tariff_correction_evidence": "Eine eindeutige historische Zählerstands- oder Abrechnungsevidenz fehlt, die Auswahl ist nicht unterstützt oder der Datenstand wurde geändert. Es wurde keine unbestätigte Änderung übernommen."
     }
   },
   "entity": {
