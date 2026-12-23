@@ -5,7 +5,7 @@ projects both the meter and segment changes into SQLite. Archived reports and
 raw measurement samples are never rewritten by this module.
 """
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from .measurement_validation import parse_reading
@@ -37,6 +37,59 @@ def _pair(options, meter_id, change, direction):
     return old[0], new[0]
 
 
+def _paired_assignment(meter, change, direction):
+    """Return the proven boundary of the original successor contract.
+
+    A later annual anchor is independent of this physical opening. Only
+    permit the historical edit if the previous opening is explicitly retained
+    at the exchange date; do not infer an anchor from a later observation.
+    """
+    from .assignment_history import timeline, physical_assignment_boundary
+    rows = timeline(meter, direction)
+    matches = [i for i, row in enumerate(rows) if row.get("physical_exchange_id") == change.get("exchange_id")]
+    if len(matches) != 1 or matches[0] == 0:
+        return None
+    index = matches[0]
+    old, new = rows[index - 1:index + 1]
+    if not physical_assignment_boundary(meter, direction, new, old):
+        return None
+    # A later contract switch preserves the original successor's evidence.
+    source = new.get("meter_snapshot") if new.get("end") else meter
+    day = new["start"]
+    marker = source.get(f"{direction}_baseline_period_start")
+    history = [r for r in source.get(f"{direction}_baseline_history", []) if r.get("period_start") == day]
+    opening = parse_reading(new["opening"])
+    if marker == day:
+        if parse_reading(source.get(f"previous_{direction}_reading")) != opening:
+            return None
+    elif marker and marker > day:
+        if not history or parse_reading(history[-1].get("value")) != opening:
+            return None
+    else:
+        return None
+    return old, new
+
+
+def _validate_topology_correction(meter, change, directions):
+    """Permit an exact, currently anchored joint boundary; reject other collisions."""
+    if not change.get("topology_exchange"):
+        return
+    day = str(change.get("date") or change["timestamp"])[:10]
+    for direction in directions:
+        if _paired_assignment(meter, change, direction):
+            continue
+        from .assignment_history import timeline
+        rows = timeline(meter, direction)
+        # An exchange strictly inside a proved assignment can be corrected
+        # without altering its independent opening or closing. At an exact
+        # boundary only the explicitly paired case above is authorized.
+        if any(day in (row.get("start"), row.get("end")) for row in rows):
+            raise ValueError("Topology correction requires dated assignment reconciliation")
+        if (meter.get(f"{direction}_baseline_period_start") == day or
+                any(r.get("period_start") == day for r in meter.get(f"{direction}_baseline_history", []))):
+            raise ValueError("Topology correction requires billing anchor reconciliation")
+
+
 def exchange_choices(options):
     """List complete confirmed swaps in descending chronological order."""
     result = []
@@ -48,6 +101,7 @@ def exchange_choices(options):
             if not directions:
                 continue
             try:
+                _validate_topology_correction(meter, change, directions)
                 pairs = [_pair(options, meter["id"], change, d) for d in directions]
             except (ValueError, KeyError, TypeError):
                 continue
@@ -67,6 +121,7 @@ def _target(options, meter_id, exchange_id):
     matches = [c for c in meter.get("meter_changes", []) if c.get("exchange_id") == exchange_id]
     if len(matches) != 1:
         raise ValueError("Missing exchange")
+    _validate_topology_correction(meter, matches[0], [d for d in DIRECTIONS if matches[0].get(f"{d}_reading") is not None])
     return meter, matches[0]
 
 
@@ -96,6 +151,10 @@ def correction_fields(options, meter_id, exchange_id):
         old, new = _pair(options, meter_id, change, direction)
         fields[f"old_{direction}_end"] = {"value": str(_decimal(old["end_reading"])), "kind": "end", "direction": direction}
         fields[f"new_{direction}_start"] = {"value": str(_decimal(new["start_reading"])), "kind": "start", "direction": direction}
+        if _paired_assignment(meter, change, direction) or (change.get("topology_exchange") and meter.get("dated_contract_assignments", {}).get(direction)):
+            # Dated contractual anchors are independently protected. A physical
+            # correction may change only the proven physical boundaries.
+            continue
         current = billing_anchor(options, meter, direction)
         key = f"previous_{direction}_reading"
         if meter.get(key) is not None:
@@ -143,7 +202,22 @@ def _validate_chain(options, meter, direction, current_reading=None):
     rows = [r for r in options.get("physical_meter_periods", [])
             if str(r.get("meter_id")) == str(meter["id"]) and r.get("direction") == direction]
     rows.sort(key=lambda r: str(r.get("removed_at") or "9999"))
+    # Corrections must not turn a reset, duplicated segment or out-of-order
+    # exchange into a plausible positive delta. Date-only legacy openings are
+    # allowed; exact boundaries must be strictly ordered in actual time.
+    identities = [str(row["id"]) for row in rows if row.get("id")]
+    if len(identities) != len(set(identities)):
+        raise ValueError("Duplicate physical segment identity")
     for index, row in enumerate(rows):
+        installed, removed = row.get("installed_at"), row.get("removed_at")
+        if installed not in (None, "", "unknown") and removed:
+            first = datetime.fromisoformat(str(installed))
+            last = datetime.fromisoformat(str(removed))
+            if first.date() > last.date() or (len(str(installed)) > 10 and len(str(removed)) > 10
+                    and ((first.utcoffset() is None) != (last.utcoffset() is None) or first >= last)):
+                raise ValueError("Invalid physical segment chronology")
+        if index and not rows[index-1].get("removed_at"):
+            raise ValueError("Multiple active physical segments")
         opening = _decimal(row.get("start_reading"))
         closing = _decimal(row["end_reading"]) if row.get("removed_at") else parse_reading(current_reading)
         if closing is not None and closing < opening:
@@ -156,7 +230,11 @@ def _validate_chain(options, meter, direction, current_reading=None):
     if anchor and meter.get(f"previous_{direction}_reading") is not None:
         anchors[anchor] = _decimal(meter[f"previous_{direction}_reading"])
     for day, value in anchors.items():
-        matching = next((r for r in rows if (str(r.get("installed_at") or "unknown")[:10] <= day or r is rows[0])
+        paired = next((r for r in meter.get("dated_contract_assignments", {}).get(direction, [])
+                       if r.get("start") == day and r.get("physical_exchange_id")), None)
+        change = next((c for c in meter.get("meter_changes", []) if paired and c.get("exchange_id") == paired["physical_exchange_id"]), None)
+        matching = next((r for r in rows if change and r.get("installed_at") == change["timestamp"]), None)
+        matching = matching or next((r for r in rows if (str(r.get("installed_at") or "unknown")[:10] <= day or r is rows[0])
                          and (not r.get("removed_at") or str(r["removed_at"])[:10] >= day)), None)
         if not matching:
             continue
@@ -168,6 +246,68 @@ def _validate_chain(options, meter, direction, current_reading=None):
         close = parse_reading(matching.get("end_reading")) if matching.get("removed_at") else parse_reading(current_reading)
         if close is not None and value > close:
             raise ValueError("Billing opening above closing reading")
+
+    # Dated contract boundaries may live in retired snapshots rather than
+    # today's baseline history. Verify them against their actual physical
+    # segment, including the side of a proven simultaneous midnight switch.
+    from .assignment_history import timeline
+    for assignment in timeline(meter, direction):
+        for field, role in (("start", "opening"), ("end", "closing")):
+            day = assignment.get(field)
+            if not day:
+                continue
+            value = _decimal(assignment[role])
+            candidates = []
+            for row in rows:
+                installed = str(row.get("installed_at") or "unknown")[:10]
+                removed = str(row.get("removed_at") or "9999")[:10]
+                if (installed in ("", "unknown") or installed <= day) and day <= removed:
+                    candidates.append(row)
+            if len(candidates) > 1:
+                # Midnight boundary: the opening belongs to the new counter,
+                # the closing to the old one. Otherwise evidence is ambiguous.
+                field_name = "installed_at" if role == "opening" else "removed_at"
+                matching = [r for r in candidates if str(r.get(field_name) or "")[:10] == day
+                            and str(r.get(field_name) or "")[11:19] == "00:00:00"]
+                if len(matching) != 1:
+                    raise ValueError("Ambiguous physical contract boundary")
+                candidates = matching
+            if not candidates:
+                continue
+            row = candidates[0]
+            lower = _decimal(row["start_reading"])
+            upper = parse_reading(row.get("end_reading") if row.get("removed_at") else current_reading)
+            if (row is not rows[0] and value < lower) or (upper is not None and value > upper):
+                raise ValueError("Contract boundary outside corrected physical readings")
+
+
+def _correct_snapshot_opening(snapshot, direction, day, before, after, stamp):
+    """Correct only explicitly matching effective anchors in mutable evidence."""
+    marker = snapshot.get(f"{direction}_baseline_period_start")
+    if marker == day:
+        if parse_reading(snapshot.get(f"previous_{direction}_reading")) != _decimal(before):
+            raise ValueError("Conflicting historical opening")
+        apply_billing_baseline({}, snapshot, direction, after, stamp)
+    hkey = f"{direction}_baseline_history"
+    history = [r for r in snapshot.get(hkey, []) if r.get("period_start") == day]
+    if history:
+        if parse_reading(history[-1].get("value")) != _decimal(before):
+            raise ValueError("Conflicting historical baseline")
+        snapshot[hkey] = [*snapshot[hkey], {"period_start": day, "value": after,
+            "source": "corrected", "date": str(stamp)[:10]}]
+
+
+def _update_snapshot_exchange(snapshot, exchange_id, boundaries):
+    """Update embedded physical evidence, but never a persisted settlement."""
+    for historical in snapshot.get("meter_changes", []):
+        if historical.get("exchange_id") != exchange_id:
+            continue
+        for direction, edits in boundaries.items():
+            for kind, field in (("end", f"{direction}_reading"), ("start", f"new_{direction}_start_reading")):
+                if kind in edits:
+                    if parse_reading(historical.get(field)) != _decimal(edits[kind]["before"]):
+                        raise ValueError("Conflicting historical exchange snapshot")
+                    historical[field] = edits[kind]["after"]
 
 
 def corrected_options(options, meter_id, exchange_id, values, reason, stamp, correction_id, *, current_readings=None):
@@ -187,6 +327,7 @@ def corrected_options(options, meter_id, exchange_id, values, reason, stamp, cor
     if any(r.get("id") == correction_id for r in meter.get("reading_corrections", [])):
         raise ValueError("Duplicate correction")
     audit = {"id": correction_id, "exchange_id": exchange_id, "at": str(stamp), "reason": str(reason).strip(), "fields": {}}
+    pairs = {d: pair for d in DIRECTIONS if (pair := _paired_assignment(meter, change, d))}
     boundaries = {}
     for key, spec in definitions.items():
         old, new = _decimal(spec["value"]), _decimal(values[key])
@@ -210,8 +351,42 @@ def corrected_options(options, meter_id, exchange_id, values, reason, stamp, cor
             meter[hkey] = [*meter.get(hkey, []), {"period_start": spec["anchor"], "value": str(new), "source": "corrected", "date": str(stamp)[:10]}]
     if not audit["fields"]:
         raise ValueError("No changes")
+    for direction, pair in pairs.items():
+        old, new = pair
+        edits = boundaries.get(direction, {})
+        if "end" in edits:
+            old["closing"] = edits["end"]["after"]
+        if "start" in edits:
+            new["opening"] = edits["start"]["after"]
+            # The original successor may already be closed by another contract
+            # switch. Update its evidence, not the current contract's baseline.
+            _correct_snapshot_opening(meter, direction, new["start"], edits["start"]["before"], new["opening"], stamp)
+            if new.get("end"):
+                _correct_snapshot_opening(new["meter_snapshot"], direction, new["start"], edits["start"]["before"], new["opening"], stamp)
+                if not any(c.get(f"{direction}_reading") is not None and new["start"] < str(c.get("date", ""))[:10] <= new["end"] for c in meter.get("meter_changes", [])):
+                    if _decimal(new["closing"]) < _decimal(new["opening"]):
+                        raise ValueError("Corrected opening exceeds subsequent contract closing")
+        from .assignment_history import timeline
+        timeline(meter, direction)
     if boundaries:
         change.setdefault("boundary_corrections", []).append({"id": correction_id, "directions": boundaries})
+        if change.get("topology_exchange"):
+            # Later retired snapshots need the corrected opening for their own
+            # measurement validation. The exchange intent keeps the preimage;
+            # finalized settlement snapshots in the ledger are never rewritten.
+            snapshots = [row.get("meter_snapshot") for row in result.get("physical_meter_periods", [])
+                         if str(row.get("meter_id")) == str(meter_id)]
+            snapshots.extend(row.get("meter_snapshot") for rows in meter.get("dated_contract_assignments", {}).values() for row in rows)
+            for snapshot in snapshots:
+                if not isinstance(snapshot, dict):
+                    continue
+                _update_snapshot_exchange(snapshot, exchange_id, boundaries)
+                for d, (_, successor) in pairs.items():
+                    if snapshot is successor.get("meter_snapshot") or "start" not in boundaries.get(d, {}):
+                        continue
+                    edit = boundaries[d]["start"]
+                    _correct_snapshot_opening(snapshot, d, successor["start"], edit["before"], edit["after"], stamp)
+
     for direction in {spec["direction"] for spec in definitions.values()}:
         _validate_chain(result, meter, direction, (current_readings or {}).get(direction))
     meter.setdefault("reading_corrections", []).append(audit)
@@ -220,20 +395,26 @@ def corrected_options(options, meter_id, exchange_id, values, reason, stamp, cor
 
 def correction_accounting_line(options, meter_id, direction, current, ledger, today):
     """Prepare the same contract-scoped inputs as the live balance sensor."""
+    from datetime import datetime
     from .pricing import billing_window
     from .settlement_report import live_settlement_line
 
+    as_of = today if isinstance(today, datetime) else None
+    if as_of is not None:
+        today = as_of.date()
     meter = next(m for m in options.get("meters", []) if str(m.get("id")) == str(meter_id))
     contract_id = meter.get(f"{direction}_contract_id") or meter.get("contract_id")
     contract = next((c for c in options.get("contracts", []) if str(c.get("id")) == str(contract_id)), None)
     if contract is None or current is None:
         raise ValueError("Missing observed live reading or contract")
-    eligible = [m for m in options.get("meters", []) if not m.get("exchange_prepared") and m.get("meter_status", "aktiv") == "aktiv"
-                and m.get(f"{direction}_entity") and (m.get(f"{direction}_contract_id") or m.get("contract_id")) == contract_id]
-    owner = bool(eligible and str(eligible[0].get("id")) == str(meter_id))
+    from .accounting_ownership import contract_participants, is_owner, advance_schedule
+    contracts = {str(c.get("id")): c for c in options.get("contracts", [])}
+    eligible = contract_participants(options.get("meters", []), meter, contracts, direction)
+    owner = is_owner(eligible, meter_id, direction)
     periods = {str(r["id"]): r for source in (ledger, options) for r in source.get("physical_meter_periods", []) if r.get("id")}
     data = {**meter, **contract, "name": meter.get("name"), "vm_direction_contracts": {direction: contract},
             "vm_physical_meter_periods": list(periods.values()), "vm_advance_owners": {direction: owner}, "vm_base_charge_owner": owner,
+            "vm_contract_advance_schedules": {direction: advance_schedule(eligible, ledger, direction, contract_id)},
             **{key: [item for item in ledger.get(key, []) if str(item.get("meter_id")) == str(meter_id)
                       and (key != "bookings" or item.get("status", "assigned") == "assigned")
                       and (key != "monthly_advances" or not item.get("superseded"))
@@ -246,7 +427,13 @@ def correction_accounting_line(options, meter_id, direction, current, ledger, to
     start, end = billing_window(data, direction, today)
     if start is None or end != today or start > end:
         raise ValueError("No live billing window")
-    return live_settlement_line(data, str(meter_id), direction, current, start, end)
+    if meter.get("dated_contract_assignments", {}).get(direction):
+        from .settlement import contract_assignment_scope
+        from .settlement_report import live_contract_lines
+        scope = contract_assignment_scope(contract, options, ledger, direction, start, end)
+        line, = live_contract_lines(scope, direction, {str(meter_id): current}, end, meter_id=meter_id, as_of=as_of)
+        return line
+    return live_settlement_line(data, str(meter_id), direction, current, start, end, as_of=as_of)
 
 
 def validate_runtime_correction(hass, options, meter_id, now):

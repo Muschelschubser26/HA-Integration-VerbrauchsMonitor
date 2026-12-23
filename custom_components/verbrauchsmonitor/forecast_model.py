@@ -318,7 +318,7 @@ def profile_adjusted_projection(*, observed_energy: float, elapsed_days: float,
                                 remaining_days: float, today: date, direction: str,
                                 latitude: float, longitude: float, timezone_info,
                                 orientations: list[str] | None = None,
-                                now: datetime | None = None) -> float:
+                                now: datetime | None = None, daily_out: dict | None = None) -> float:
     """Project the unmeasured interval using a normalized hourly solar profile.
 
     When ``now`` is supplied, the past interval ends at that exact instant and
@@ -334,7 +334,7 @@ def profile_adjusted_projection(*, observed_energy: float, elapsed_days: float,
     if now is not None and now.tzinfo is not None:
         from datetime import timedelta
 
-        def integrate(start: datetime, end: datetime) -> float:
+        def integrate(start: datetime, end: datetime, day_weights=None) -> float:
             total = 0.0
             cursor_utc = start.astimezone(timezone.utc)
             end_utc = end.astimezone(timezone.utc)
@@ -346,7 +346,11 @@ def profile_adjusted_projection(*, observed_energy: float, elapsed_days: float,
                 weight = initial_profile_multiplier(
                     direction, midpoint_local, latitude, longitude, orientations
                 )
-                total += weight * (segment_end_utc - cursor_utc).total_seconds() / 86400.0
+                weighted = weight * (segment_end_utc - cursor_utc).total_seconds() / 86400.0
+                total += weighted
+                if day_weights is not None:
+                    day = midpoint_local.date()
+                    day_weights[day] = day_weights.get(day, 0.0) + weighted
                 cursor_utc = segment_end_utc
             return total
 
@@ -356,10 +360,13 @@ def profile_adjusted_projection(*, observed_energy: float, elapsed_days: float,
         start = now - timedelta(days=elapsed)
         end = now + timedelta(days=remaining)
         past_weight = integrate(start, now)
-        future_weight = integrate(now, end)
+        future_weights = {} if daily_out is not None else None
+        future_weight = integrate(now, end, future_weights)
         if past_weight <= 1e-12:
             return observed
         past_average = past_weight / elapsed
+        if daily_out is not None:
+            daily_out.update({day: weight * observed / past_weight for day, weight in future_weights.items()})
         return observed + observed / elapsed * (future_weight / past_average)
 
     # Compatibility fallback for date-only callers; runtime forecast calls use
@@ -377,6 +384,9 @@ def profile_adjusted_projection(*, observed_energy: float, elapsed_days: float,
     future_average = sum(future_weights) / max(1, len(future_weights)) if future_weights else 0.0
     if past_average <= 1e-9:
         return observed
+    if daily_out is not None:
+        daily_out.update({today + timedelta(days=i+1): weight * observed / elapsed / past_average
+                          for i, weight in enumerate(future_weights)})
     return observed + observed / elapsed * future_average * remaining / past_average
 
 
@@ -540,6 +550,9 @@ def resolve_forecast_reliability(*, initial_score: float | None,
     # accuracy. Once enough immutable forecast comparisons exist, module A
     # takes precedence automatically.
     history_quality = None
+    local_history = history.get("history_source") == "local_observation_archive"
+    initial_history_basis = ("local_observation_history_quality_initial_evidence" if local_history
+                             else "recorder_history_quality_initial_evidence")
     reliability_basis = aggregate.get("basis")
     raw_score = aggregate.get("score")
     if raw_score is None:
@@ -559,7 +572,7 @@ def resolve_forecast_reliability(*, initial_score: float | None,
         if historical.get("forecast_reliability_available"):
             history_quality = historical.get("forecast_reliability_percent")
             raw_score = history_quality
-            reliability_basis = "recorder_history_quality_initial_evidence"
+            reliability_basis = initial_history_basis
     # A real initial assessment is still possible when the Recorder cannot
     # provide a 12-month series: use only currently observed, validated input
     # freshness and configuration evidence. This is explicitly an input-quality
@@ -589,7 +602,7 @@ def resolve_forecast_reliability(*, initial_score: float | None,
         if optional:
             initial_confidence = min(1.0, initial_confidence + 0.03 * (sum(optional) / len(optional) / 100.0))
         raw_score = float(raw_score) * initial_confidence
-        reliability_basis = "recorder_history_quality_initial_evidence"
+        reliability_basis = initial_history_basis
     if raw_score is None:
         factor_groups = []
         meter_freshness = (context.get("forecast_factors") or {}).get("meter_freshness")
@@ -621,7 +634,9 @@ def resolve_forecast_reliability(*, initial_score: float | None,
         "forecast_reliability_basis": (
             "measured_forecast_accuracy_and_billing_period_coverage"
             if available and measured.get("available")
-            else "recorder_history_quality_and_billing_period_coverage"
+            else ("manual_journal_history_quality_and_billing_period_coverage" if history.get("history_source") == "manual_journal"
+                  else "local_observation_history_quality_and_billing_period_coverage" if local_history
+                  else "recorder_history_quality_and_billing_period_coverage")
             if available and history_quality is not None
             else "live_input_and_configuration_quality_and_billing_period_coverage"
             if available and reliability_basis == "live_input_and_configuration_quality_initial_evidence"

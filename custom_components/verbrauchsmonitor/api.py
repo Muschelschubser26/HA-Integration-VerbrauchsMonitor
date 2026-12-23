@@ -43,6 +43,7 @@ class SettlementPdfView(HomeAssistantView):
         from .database import load_settlement
         from .settlement_document import settlement_document_pdf
         from .settlement_report import settlement_report_lines
+        from .settlement_directions import document_directions, directional_document
 
         if not request["hass_user"].is_admin:
             raise web.HTTPForbidden()
@@ -53,6 +54,15 @@ class SettlementPdfView(HomeAssistantView):
         if not archive or not archive.get("result_snapshot"):
             raise web.HTTPNotFound()
         mode = request.query.get("mode", "download")
+        directions = document_directions(archive)
+        separate = len(directions) == 2 and archive.get("billing_policy_version", 1) >= 2
+        direction = request.query.get("direction")
+        if direction is not None and direction not in directions:
+            raise web.HTTPNotFound()
+        if separate and direction is None:
+            direction = directions[0]
+        if direction:
+            archive = directional_document(archive, direction)
         if mode == "preview":
             from datetime import timedelta
             from html import escape
@@ -60,7 +70,13 @@ class SettlementPdfView(HomeAssistantView):
 
             from homeassistant.components.http.auth import async_sign_path
 
-            download = async_sign_path(hass, request.path, timedelta(minutes=30))
+            download = async_sign_path(hass, request.path + (f"?direction={direction}" if direction else ""), timedelta(minutes=30))
+            switch = ""
+            if separate:
+                labels = {"consumption": "Verbrauch" if language == "de" else "Consumption", "feed_in": "Einspeisung" if language == "de" else "Feed-in"}
+                switch = "<nav>" + " ".join(
+                    f'<a href="{escape(async_sign_path(hass, request.path + f"?mode=preview&direction={d}", timedelta(minutes=30)))}"' + (' aria-current="page"' if d == direction else '') + f'>{labels[d]}</a>'
+                    for d in directions) + "</nav>"
             download_url = urlsplit(download)
             download_fields = "".join(
                 f'<input type="hidden" name="{escape(name)}" value="{escape(value)}">'
@@ -82,6 +98,7 @@ button {{ font: inherit; padding: .65rem 1rem; color: white; background: #1565c0
           border: 0; border-radius: .4rem; cursor: pointer; }}
 pre {{ white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; }}
 </style>
+{switch}
 <form method="get" action="{escape(download_url.path)}">
 {download_fields}
 <button type="submit">{save}</button>
@@ -102,5 +119,30 @@ pre {{ white-space: pre-wrap; overflow-wrap: anywhere; padding: 1rem; }}
             headers={
                 "Content-Disposition": f'{disposition}; filename="{filename}"',
                 "Cache-Control": "private, no-store",
+                **({"X-VM-Settlement-Directions": ",".join(directions), "X-VM-Settlement-Direction": direction} if separate else {}),
             },
         )
+
+
+class BillingPeriodPreviewView(HomeAssistantView):
+    """Read-only calendar preview for the integration's authorized forms."""
+
+    url = "/api/verbrauchsmonitor/billing-period/remaining"
+    name = "api:verbrauchsmonitor:billing_period_remaining"
+    requires_auth = True
+
+    async def post(self, request: web.Request) -> web.Response:
+        if not request["hass_user"].is_admin:
+            raise web.HTTPForbidden()
+        from .settlement import months_in_explicit_period
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict) or set(payload) != {"start", "end"}:
+                raise ValueError("Invalid period preview")
+            start, end = payload["start"], payload["end"]
+            if not isinstance(start, str) or not isinstance(end, str) or len(start) != 10 or len(end) != 10:
+                raise ValueError("Invalid dates")
+            result = months_in_explicit_period(start, end)
+        except (ValueError, TypeError, OverflowError):
+            result = None
+        return web.json_response({"months": result}, headers={"Cache-Control": "private, no-store"})

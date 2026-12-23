@@ -4,6 +4,28 @@ from __future__ import annotations
 import asyncio
 
 
+BERLIN_COORDINATES = (52.52, 13.405)
+
+
+def forecast_location(config):
+    """Return latitude, longitude and whether an actual HA location is valid.
+
+    Zero is a valid coordinate. Reject missing, nonfinite and out-of-range
+    values as a pair; never modify Home Assistant's location configuration.
+    """
+    from math import isfinite
+    try:
+        raw = (getattr(config, "latitude", None), getattr(config, "longitude", None))
+        if any(isinstance(v, bool) for v in raw):
+            raise ValueError("Invalid coordinates")
+        lat, lon = map(float, raw)
+        if isfinite(lat) and isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180:
+            return lat, lon, True
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return (*BERLIN_COORDINATES, False)
+
+
 class ForecastGroup:
     """One group per logical meter and direction, scoped to a platform setup.
 
@@ -80,7 +102,21 @@ def calculate_learning_update(rows, learning_state, meter_id, direction, now, ut
         learn_candidate_scale,
     )
     values = []
+    exact_actuals = {}
     for row in rows:
+        if "energy_delta" in row:
+            from .measurement_validation import parse_reading
+            stamp = row.get("start")
+            value = parse_reading(row["energy_delta"])
+            if isinstance(stamp, datetime) and stamp.utcoffset() is not None and value is not None:
+                stamp = stamp.astimezone(timezone.utc)
+                if not (stamp.minute or stamp.second or stamp.microsecond):
+                    key = stamp.isoformat()
+                    if key not in exact_actuals:
+                        exact_actuals[key] = float(value)
+                    elif exact_actuals[key] != float(value):
+                        exact_actuals[key] = None
+            continue
         stamp = row.get("start")
         value = row.get("sum") if row.get("sum") is not None else row.get("state")
         if stamp is not None and value is not None:
@@ -111,6 +147,11 @@ def calculate_learning_update(rows, learning_state, meter_id, direction, now, ut
                 target = target.replace(tzinfo=timezone.utc)
             target = target.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
             actual_by_hour[target.isoformat()] = max(0.0, v2 - v1)
+
+    actual_by_hour.update({k:v for k,v in exact_actuals.items() if v is not None})
+    for key, value in exact_actuals.items():
+        if value is None:
+            actual_by_hour.pop(key, None)
 
     forecasts = dict(learning_state.get("forecasts", {}))
     evaluations = dict(learning_state.get("evaluations", {}))

@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+from .update_schedule import LatestUpdate, LIVE, DAILY, LONG_PERIOD, BALANCE
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .backup_gate import async_database_job
+from .billing_display import billing_display, MissingBillingData, power_display
 from .runtime_storage import Store
+from .manual_source import manual_direction, manual_source_id, is_manual_source, measurement_state, observation_time
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval, async_track_time_change
 from homeassistant.util import dt as dt_util
 from types import SimpleNamespace
 import logging
+import sqlite3
 from time import monotonic
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -107,14 +111,20 @@ async def async_setup_entry(
 ) -> None:
     """Create mirrors only for configured sources and enabled features."""
     started = monotonic()
-    contracts = {c.get("id"): c for c in entry.options.get("contracts", [])}
+    from .settlement import resolve_direction_contract
+    from .accounting_ownership import contract_participants, is_owner, advance_schedule, billing_scope_key
+    contracts = {str(c.get("id")): c for c in entry.options.get("contracts", [])}
     from .database import load_data
     runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
     ledger = runtime.get("setup_ledger")
     if ledger is None:
         ledger = await async_database_job(hass, load_data, hass)
     entities = []
-    configured_meters = entry.options.get("meters", [])
+    from .payment_evidence import unresolved_payments
+    pending_payments = unresolved_payments(ledger)
+    from .media import is_released
+    configured_meters = [meter for meter in entry.options.get("meters", []) if is_released(meter)]
+    assignment_scopes = {}
     for meter in configured_meters:
         # Prepared exchange candidates are persisted for the exchange workflow,
         # but must never create a second live card or duplicate entity set.
@@ -126,7 +136,7 @@ async def async_setup_entry(
         if meter_status != "aktiv":
             # Inactive and historical meters remain stored but expose no live entities.
             continue
-        contract = contracts.get(meter.get("contract_id"), {})
+        contract = contracts.get(str(meter.get("contract_id")), {})
         # Only explicitly assigned records for this logical meter and direction
         # are exposed to its calculation; unresolved legacy bookings are excluded.
         meter_bookings = [b for b in ledger.get("bookings", []) if b.get("status") == "assigned" and b.get("meter_id") == meter.get("id")]
@@ -135,6 +145,7 @@ async def async_setup_entry(
             **contract, **meter,
             CONF_METER_NAME: meter.get("name", "Stromzähler"),
             "bookings": meter_bookings,
+            "vm_unresolved_payments": pending_payments,
             "monthly_advances": monthly_records,
             "advance_rates": [r for r in ledger.get("advance_rates", []) if r.get("meter_id") == meter.get("id")],
             # Shared optional environmental entities are copied into each
@@ -182,7 +193,7 @@ async def async_setup_entry(
         from copy import deepcopy
         merged["meter_changes"] = deepcopy(meter.get("meter_changes", []))
         merged["hub_entry_id"] = entry.entry_id
-        consumption_contract = contracts.get(meter.get("consumption_contract_id") or meter.get("contract_id"), {})
+        consumption_contract = resolve_direction_contract(meter, contracts, "consumption")
         effective = consumption_contract.get("scheduled_tariff_effective_from")
         if effective:
             # Only the two scheduled consumption prices override legacy meter
@@ -196,29 +207,84 @@ async def async_setup_entry(
         # Direction-specific contract prices and periods are authoritative;
         # unrelated legacy contract bookings must not enter this balance.
         merged["vm_direction_contracts"] = {
-            direction: contracts.get(meter.get(f"{direction}_contract_id") or (None if direction in meter.get("contract_reset_pending", []) else meter.get("contract_id")), {})
+            direction: resolve_direction_contract(meter, contracts, direction)
             for direction in ("consumption", "feed_in")
         }
-        merged["vm_contract_reset_unassigned"] = [direction for direction in meter.get("contract_reset_pending", [])
-            if not merged["vm_direction_contracts"].get(direction)]
-        linked = meter.get("consumption_contract_id") or meter.get("contract_id")
-        eligible = [candidate for candidate in configured_meters
-                    if candidate.get("consumption_entity")
-                    and not candidate.get("exchange_prepared")
-                    and str(candidate.get("meter_status", "aktiv")).lower() == "aktiv"
-                    and (candidate.get("consumption_contract_id") or candidate.get("contract_id")) == linked]
+        merged["vm_contract_reset_unassigned"] = [direction for direction in ("consumption", "feed_in")
+            if meter.get(f"{direction}_entity") and not merged["vm_direction_contracts"].get(direction)
+            and (contracts or direction in meter.get("contract_reset_pending", [])
+                 or meter.get(f"{direction}_contract_id") or meter.get("contract_id"))]
+        feed_in_contract = merged["vm_direction_contracts"]["feed_in"]
+        effective_feed_in = feed_in_contract.get("scheduled_tariff_effective_from")
+        if effective_feed_in:
+            if CONF_FEED_IN_PRICE_NET in feed_in_contract:
+                merged[CONF_FEED_IN_PRICE_NET] = feed_in_contract[CONF_FEED_IN_PRICE_NET]
+            merged["scheduled_feed_in_baseline_missing"] = str(meter.get("feed_in_baseline_period_start") or "") < effective_feed_in
         merged["vm_physical_meter_periods"] = list({str(record["id"]): record
             for source in (ledger, entry.options) for record in source.get("physical_meter_periods", [])
             if record.get("id") and str(record.get("meter_id")) == str(meter.get("id"))}.values())
         merged["vm_advance_owners"] = {}
+        merged["vm_contract_advance_schedules"] = {}
         for direction in ("consumption", "feed_in"):
-            linked_id = meter.get(f"{direction}_contract_id") or meter.get("contract_id")
-            candidates = [m for m in configured_meters if m.get(f"{direction}_entity")
-                          and not m.get("exchange_prepared") and str(m.get("meter_status", "aktiv")).lower() == "aktiv"
-                          and (m.get(f"{direction}_contract_id") or m.get("contract_id")) == linked_id]
-            merged["vm_advance_owners"][direction] = not candidates or candidates[0].get("id") == meter.get("id")
-        merged["vm_base_charge_owner"] = not linked or not eligible or eligible[0].get("id") == meter.get("id")
+            linked_id = merged["vm_direction_contracts"][direction].get("id")
+            candidates = contract_participants(configured_meters, meter, contracts, direction)
+            merged["vm_advance_owners"][direction] = is_owner(candidates, meter.get("id"), direction)
+            merged["vm_contract_advance_schedules"][direction] = advance_schedule(candidates, ledger, direction, linked_id)
+
+        merged["vm_base_charge_owner"] = True
+        # The former participants' schedules must not disappear merely because
+        # they have switched away. Reuse the report collector and its ownership
+        # rule once per contract/direction/period during this setup.
+        merged["vm_assignment_scopes"] = {}
+        merged["vm_assignment_scope_errors"] = []
+        from .settlement import contract_assignment_scope, has_dated_contract_assignment, settlement_periods
+        for direction, assigned in merged["vm_direction_contracts"].items():
+            if not assigned or not meter.get(f"{direction}_entity"):
+                continue
+            if not any(m.get("dated_contract_assignments", {}).get(direction) for m in configured_meters):
+                continue
+            try:
+                if not has_dated_contract_assignment(configured_meters, assigned["id"], direction):
+                    continue
+                period = settlement_periods(assigned, dt_util.now().date()).get("interim")
+                if not period:
+                    raise ValueError("Missing current contract period")
+                first, last = period
+                key = (str(assigned["id"]), direction, first, last, billing_scope_key(meter))
+                if key not in assignment_scopes:
+                    assignment_scopes[key] = contract_assignment_scope(assigned, entry.options, ledger, direction, first, last, scope_key=billing_scope_key(meter))
+                scope = assignment_scopes[key]
+                if scope is None:
+                    continue
+                if str(meter["id"]) not in scope["active_ids"]:
+                    raise ValueError("Current meter missing from report scope")
+                merged["vm_assignment_scopes"][direction] = scope
+                merged["vm_contract_advance_schedules"][direction] = {**{k: scope[k] for k in ("meter_ids", "monthly_advances", "advance_rates")},
+                    "bookings": scope["snapshot"]["bookings_snapshot"]}
+                merged["vm_advance_owners"][direction] = scope["owner"] == str(meter["id"])
+                if direction == "consumption":
+                    merged["vm_base_charge_owner"] = True
+            except (ValueError, KeyError, TypeError, ArithmeticError, OverflowError):
+                merged["vm_assignment_scope_errors"].append(direction)
         meter_entry = SimpleNamespace(entry_id=meter.get("id", entry.entry_id), data=merged, vm_reset_cache={}, vm_reset_lock=asyncio.Lock())
+        from .operational_epochs import RegisterEpochRuntime
+        meter_entry.vm_epoch_runtime = {
+            direction: RegisterEpochRuntime(hass, merged, direction,
+                ledger.get("_startup_daily_samples", {}).get(f"{DOMAIN}_daily_{meter_entry.entry_id}_{direction}", {}).get("last_valid_sample"))
+            for direction in ("consumption", "feed_in")
+            if merged.get(f"{direction}_entity") and not is_manual_source(merged[f"{direction}_entity"])
+        }
+        # Acquisition belongs to the config entry, not enabled entity instances.
+        # Standalone diagnostic fixtures retain their entity-owned fallback.
+        if runtime.get("startup_queue") is not None and hasattr(entry, "async_on_unload"):
+            from .acquisition_runtime import AcquisitionOwner
+            for acquisition in meter_entry.vm_epoch_runtime.values():
+                owner = AcquisitionOwner(acquisition)
+                owner.bind(runtime["startup_queue"])
+                runtime.setdefault("acquisition_owners", []).append(owner)
+                entry.async_on_unload(owner.close)
+                if hasattr(hass.bus, "async_listen_once"):
+                    entry.async_on_unload(hass.bus.async_listen_once("homeassistant_stop", owner.async_stop))
         has_feed_in = bool(merged.get(CONF_FEED_IN_ENTITY))
         meter_entities = _build_meter_entities(meter_entry, has_feed_in)
         for entity in meter_entities:
@@ -232,16 +298,16 @@ async def async_setup_entry(
         # Gross tariff sensors are separate native entities. Resolve the
         # direction-specific contract first; legacy single-contract meters
         # continue to use contract_id without changing their stored data.
-        consumption_contract_id = meter.get("consumption_contract_id") or meter.get("contract_id")
-        feed_in_contract_id = meter.get("feed_in_contract_id") or meter.get("contract_id")
+        consumption_contract_id = resolve_direction_contract(meter, contracts, "consumption").get("id")
+        feed_in_contract_id = resolve_direction_contract(meter, contracts, "feed_in").get("id")
         if meter.get(CONF_CONSUMPTION_ENTITY):
-            price_contract = contracts.get(consumption_contract_id, {})
+            price_contract = contracts.get(str(consumption_contract_id), {})
             if price_contract.get(CONF_PURCHASE_PRICE_NET) not in (None, ""):
                 entities.append(VerbrauchsMonitorGrossPriceSensor(
                     hass, meter, price_contract, "consumption"
                 ))
         if meter.get(CONF_FEED_IN_ENTITY):
-            price_contract = contracts.get(feed_in_contract_id, {})
+            price_contract = contracts.get(str(feed_in_contract_id), {})
             if price_contract.get(CONF_FEED_IN_PRICE_NET) not in (None, ""):
                 entities.append(VerbrauchsMonitorGrossPriceSensor(
                     hass, meter, price_contract, "feed_in"
@@ -259,8 +325,8 @@ async def async_setup_entry(
         async_add_entities(entities)
     elapsed = monotonic() - started
     runtime["sensor_build_elapsed"] = elapsed
-    if elapsed >= 8:
-        _LOGGER.warning("VerbrauchsMonitor: Sensorregistrierung vorbereiten dauerte %.2f s (%d Entitäten)", elapsed, len(entities))
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        _LOGGER.debug("VerbrauchsMonitor: Sensorregistrierung vorbereiten dauerte %.2f s (%d Entitäten)", elapsed, len(entities))
 
 
 def _energy_statistics(query, hass, start, end, sources, period, units, types):
@@ -340,7 +406,12 @@ def _feed_in_orientations(data: dict) -> list[str]:
 
 
 def _build_meter_entities(entry, has_feed_in):
-    """Build native sensor entities only for directions configured on this physical meter."""
+    """Build native sensor entities only for configured, released media."""
+    from .media import media_for
+    try:
+        media_for(entry.data)
+    except (ValueError, KeyError, TypeError):
+        return []
     entities = []
     has_consumption = bool(entry.data.get(CONF_CONSUMPTION_ENTITY))
     for config_key, (role, label, icon) in ROLE_CONFIG.items():
@@ -349,16 +420,24 @@ def _build_meter_entities(entry, has_feed_in):
             entities.append(VerbrauchsMonitorMirrorSensor(entry, source, role, label, icon))
     if has_consumption:
         entities.append(VerbrauchsMonitorBalanceSensor(entry, "consumption"))
-        entities.append(VerbrauchsMonitorDailyEnergySensor(entry, "consumption"))
-        entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "consumption", "week"))
-        entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "consumption", "month"))
-        entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "consumption", "year"))
+        if manual_direction(entry.data,"consumption"):
+            entities.insert(0,VerbrauchsMonitorManualSource(entry,"consumption"))
+            entities.extend(VerbrauchsMonitorManualPeriod(entry,"consumption",period) for period in ("today","week","month","year"))
+        else:
+            entities.append(VerbrauchsMonitorDailyEnergySensor(entry, "consumption"))
+            entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "consumption", "week"))
+            entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "consumption", "month"))
+            entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "consumption", "year"))
     if has_feed_in:
         entities.append(VerbrauchsMonitorBalanceSensor(entry, "feed_in"))
-        entities.append(VerbrauchsMonitorDailyEnergySensor(entry, "feed_in"))
-        entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "feed_in", "week"))
-        entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "feed_in", "month"))
-        entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "feed_in", "year"))
+        if manual_direction(entry.data,"feed_in"):
+            entities.insert(0,VerbrauchsMonitorManualSource(entry,"feed_in"))
+            entities.extend(VerbrauchsMonitorManualPeriod(entry,"feed_in",period) for period in ("today","week","month","year"))
+        else:
+            entities.append(VerbrauchsMonitorDailyEnergySensor(entry, "feed_in"))
+            entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "feed_in", "week"))
+            entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "feed_in", "month"))
+            entities.append(VerbrauchsMonitorPeriodEnergySensor(entry, "feed_in", "year"))
     if entry.data.get("forecast_consumption_enabled", True):
         if has_consumption:
             entities.extend(_build_forecast_entities(entry, "consumption"))
@@ -433,6 +512,7 @@ class VerbrauchsMonitorGrossPriceSensor(SensorEntity):
     def __init__(self, hass, meter: dict, contract: dict, direction: str) -> None:
         self._direction = direction
         self._price_key = CONF_PURCHASE_PRICE_NET if direction == "consumption" else CONF_FEED_IN_PRICE_NET
+        self._price_contract = dict(contract)
         self._net_price = contract.get(self._price_key)
         self._vat_rate = contract.get(CONF_VAT_RATE, 19)
         name = str(meter.get("name") or meter.get("meter_name") or "Stromzähler")
@@ -470,7 +550,34 @@ class VerbrauchsMonitorGrossPriceSensor(SensorEntity):
             "contract_id": contract.get("id"),
             "contract_name": contract.get("name"),
         }
+        self._apply_calendar_price(dt_util.now().date())
+
+    def _apply_calendar_price(self, today):
+        """Use the effective tariff without moving the historical reading anchor."""
+        from .settlement import apply_scheduled_tariff
+        try:
+            contract = apply_scheduled_tariff(self._price_contract, today)
+            # The actual day's tariff, not an optional adopted contract default,
+            # is the price used by the same live accounting ledger.
+            history = contract.get("tariffs", contract.get("prices", [])) or []
+            from .pricing import tariff_intervals
+            current = tariff_intervals(contract, history, today, today)[0][2] if history and any(
+                row["effective_from"] <= today.isoformat() for row in history) else contract
+            self._net_price = current.get(self._price_key)
+            self._vat_rate = current.get(CONF_VAT_RATE, 19)
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            self._net_price = None
+        self._attr_extra_state_attributes.update(net_price_ct_kwh=self._net_price, vat_rate_percent=self._vat_rate)
         self._attr_native_value = self._calculate_value()
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self.async_on_remove(async_track_time_change(self.hass, self._calendar_price_changed, hour=0, minute=0, second=0))
+
+    @callback
+    def _calendar_price_changed(self, now):
+        self._apply_calendar_price(now.date())
+        self.async_write_ha_state()
 
     def _calculate_value(self):
         """Calculate gross cents/kWh; retain the exact currency/kWh value."""
@@ -482,6 +589,96 @@ class VerbrauchsMonitorGrossPriceSensor(SensorEntity):
         self._attr_extra_state_attributes["gross_price_ct_kwh"] = gross_ct
         self._attr_extra_state_attributes["gross_price_currency_kwh"] = round(float(gross_ct) / 100.0, 8)
         return float(gross_ct)
+
+
+class VerbrauchsMonitorManualSource(SensorEntity):
+    """Publish the latest effective journal observation under a stable source ID."""
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_native_unit_of_measurement = "kWh"
+    _attr_device_class = "energy"
+    _attr_entity_registry_visible_default = False
+
+    def __init__(self,entry,direction):
+        self._meter=dict(entry.data,id=entry.entry_id)
+        self._direction=direction
+        self._source=manual_source_id(entry.entry_id,direction)
+        self._attr_unique_id=f"{entry.entry_id}_manual_{direction}"
+        self._attr_suggested_object_id=self._source.split('.',1)[1]
+        self._attr_name="Manual · " + ("Verbrauch" if direction=="consumption" else "Einspeisung")
+        self._attr_native_value=None
+        self._attr_extra_state_attributes={"vm_manual_source":self._source}
+        self._lock=asyncio.Lock()
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        await _async_migrate_entity_id(self)
+        self.async_on_remove(self.hass.bus.async_listen("verbrauchsmonitor_manual_reading_changed",self._changed))
+        await self._refresh()
+
+    async def _changed(self,event):
+        if event.data.get("meter_id")==str(self._meter["id"]) and event.data.get("direction")==self._direction:
+            await self._refresh()
+
+    async def _refresh(self):
+        from .manual_source import latest_manual_observation
+        async with self._lock:
+            try:
+                row=await async_database_job(self.hass,latest_manual_observation,self.hass,self._meter,self._direction)
+            except (ValueError,TypeError,OSError) as err:
+                _LOGGER.warning("VerbrauchsMonitor: Manuelle Ablesung nicht verfügbar: %s",err)
+                row=None
+            self._attr_native_value=float(row["value"]) if row else None
+            self._attr_extra_state_attributes={"vm_manual_source":self._source,"vm_observed_at":row["measured_at"] if row else None}
+            self.async_write_ha_state()
+
+
+class VerbrauchsMonitorManualPeriod(SensorEntity):
+    """Sparse measurements never synthesize calendar-period counter boundaries."""
+    _attr_has_entity_name=False
+    _attr_should_poll=False
+    _attr_native_unit_of_measurement="kWh"
+    _attr_device_class="energy"
+    _attr_suggested_display_precision=3
+
+    def __init__(self,entry,direction,period):
+        self._meter=dict(entry.data,id=entry.entry_id)
+        self._direction=direction
+        self._period=period
+        self._source=manual_source_id(entry.entry_id,direction)
+        name=entry.data.get(CONF_METER_NAME,"Stromzähler")
+        self._attr_unique_id=f"{entry.entry_id}_{slugify_meter_name(name)}_{direction}_{period}"
+        self._attr_suggested_object_id=meter_entity_object_ids(name)[f"{direction}_{period}"]
+        self._attr_name=_daily_sensor_display_name(direction) if period=="today" else {"week":"Wochen","month":"Monats","year":"Jahres"}[period]+("Verbrauch" if direction=="consumption" else "Einspeisung")
+        self._attr_device_info={"identifiers":{(DOMAIN,entry.entry_id)},"name":name,"manufacturer":"Muschelschubser26 & ChatGPT","model":"VerbrauchsMonitor"}
+        self._attr_native_value=None
+        self._lock=asyncio.Lock()
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        await _async_migrate_entity_id(self)
+        self.async_on_remove(async_track_state_change_event(self.hass,[self._source],self._refresh))
+        self.async_on_remove(async_track_time_change(self.hass,self._refresh,hour=0,minute=0,second=0))
+        await self._refresh()
+
+    async def _refresh(self,event=None):
+        from datetime import datetime,time,timedelta
+        from .manual_source import manual_period_state
+        async with self._lock:
+            now=dt_util.now(); day=now.date()
+            start=day if self._period=="today" else day-timedelta(days=day.weekday()) if self._period=="week" else day.replace(day=1) if self._period=="month" else day.replace(month=1,day=1)
+            try:
+                from .database import runtime_store_get, runtime_store_put
+                key=f"{DOMAIN}_{'daily' if self._period=='today' else self._period}_{self._meter['id']}_{self._direction}"
+                _, stored=await async_database_job(self.hass,runtime_store_get,self.hass,key)
+                value,stamp,updated=await async_database_job(self.hass,manual_period_state,self.hass,self._meter,self._direction,self._period,datetime.combine(start,time.min,tzinfo=now.tzinfo),now,stored)
+                if updated is not None and updated!=stored:
+                    await async_database_job(self.hass,runtime_store_put,self.hass,key,updated)
+            except (ValueError,TypeError,OSError,ArithmeticError):
+                value=stamp=updated=None
+            self._attr_native_value=float(value) if value is not None else None
+            self._attr_extra_state_attributes={"vm_observed_at":stamp,"period_start":start.isoformat(),"partial_period":value is None or bool((updated or {}).get("partial_day" if self._period=="today" else "partial"))}
+            self.async_write_ha_state()
 
 
 class VerbrauchsMonitorMirrorSensor(SensorEntity):
@@ -500,13 +697,19 @@ class VerbrauchsMonitorMirrorSensor(SensorEntity):
     ) -> None:
         """Initialize the sensor entity with its config entry, meter data and sensor description."""
         self._source = source_entity
+        self._entry_id = entry.entry_id
+        self._direction = "feed_in" if role.startswith("feed_in") else "consumption"
+        self._billing_data = None if role.endswith("_power") else _billing_direction_data(entry, self._direction)
         # These are role-defined entities, not generic mirrors of source metadata.
         # A physical energy counter is cumulative, even if a source incorrectly
         # declares measurement. Keep attributes stable during source outages.
         is_power = role.endswith("_power")
+        self._epoch_runtime = None if is_power else getattr(entry, "vm_epoch_runtime", {}).get(
+            "feed_in" if role.startswith("feed_in") else "consumption")
+        self._power_sources = (entry.data.get("consumption_power_entity"), entry.data.get(CONF_FEED_IN_POWER_ENTITY)) if is_power else ()
         self._attr_native_unit_of_measurement = "W" if is_power else "kWh"
         self._attr_device_class = "power" if is_power else "energy"
-        self._attr_state_class = "measurement" if is_power else "total_increasing"
+        self._attr_state_class = "measurement" if is_power else (None if is_manual_source(source_entity) else "total_increasing")
         self._attr_unique_id = f"{entry.entry_id}_{role}"
         meter_name = entry.data.get(CONF_METER_NAME, "Stromzähler")
         self._attr_suggested_object_id = meter_entity_object_ids(meter_name)[role]
@@ -521,7 +724,7 @@ class VerbrauchsMonitorMirrorSensor(SensorEntity):
         self._attr_extra_state_attributes = {
             "vm_role": role,
             "source_entity": source_entity,
-            "meter_number": entry.data.get(CONF_METER_NUMBER),
+            "meter_number": entry.data.get("physical_registers", {}).get("feed_in" if role.startswith("feed_in") else "consumption", {}).get("number", entry.data.get(CONF_METER_NUMBER)),
             "meter_name": entry.data.get(CONF_METER_NAME),
             "meter_status": entry.data.get("meter_status", "aktiv"),
             "meter_id": entry.entry_id,
@@ -594,9 +797,23 @@ class VerbrauchsMonitorMirrorSensor(SensorEntity):
         await super().async_added_to_hass()
         await _async_migrate_entity_id(self)
         self._copy_source_state()
+        self._live_updates = LatestUpdate(LIVE)
+        self.async_on_remove(self._live_updates.close)
+        self._published_live = self._live_signature()
+        self._last_live = self._published_live
+        _bind_epoch_runtime(self)
+        if self._billing_data is not None:
+            self._billing_energy_task = None
+            self._billing_energy_request = None
+            self._billing_energy_ticket = object()
+            self.async_on_remove(self._close_billing_energy)
+            _subscribe_epoch_accounting(self, self._invalidate_billing_energy)
+            self.async_on_remove(async_track_time_change(
+                self.hass, self._billing_energy_midnight, hour=0, minute=0, second=0))
+            self._request_billing_energy()
         self.async_on_remove(
             async_track_state_change_event(
-                self.hass, [self._source], self._async_source_changed
+                self.hass, list(dict.fromkeys([self._source, *(source for source in self._power_sources if source)])), self._async_source_changed
             )
         )
 
@@ -604,11 +821,127 @@ class VerbrauchsMonitorMirrorSensor(SensorEntity):
     def _async_source_changed(self, event) -> None:
         """Update the mirror when its source changes."""
         self._copy_source_state()
+        signature = self._live_signature()
+        previous = self._last_live
+        self._last_live = signature
+        if signature == previous:
+            return
+        if signature == self._published_live:
+            self._live_updates.cancel()
+            return
+        urgent = (signature[1:3] != previous[1:3] or is_manual_source(self._source)
+                  or (not self._power_sources and previous[0] is not None
+                      and signature[0] is not None and signature[0] < previous[0]))
+        if urgent and self._billing_data is not None:
+            self._clear_billing_energy()
+        self._live_updates.request(self._publish_live, immediate=urgent)
+
+    def _live_signature(self):
+        """Compare relevant normalized values, including paired power display."""
+        attrs = self._attr_extra_state_attributes
+        return (self._attr_native_value, attrs.get("source_status"), attrs.get("source_unit"),
+                attrs.get("vm_power_display"), attrs.get("vm_power_comparison"),
+                attrs.get("vm_observed_at") if is_manual_source(self._source) else None)
+
+    def _publish_live(self):
+        self._published_live = self._last_live
+        if self._billing_data is not None and self._attr_extra_state_attributes.get("vm_billing_energy_reading") != self._attr_native_value:
+            self._clear_billing_energy()
+        # Raw state must be observable before any billing-period computation.
         self.async_write_ha_state()
+        if self._billing_data is not None:
+            self._request_billing_energy()
+
+    def _clear_billing_energy(self):
+        self._billing_energy_ticket = object()
+        self._billing_energy_request = None
+        attrs = self._attr_extra_state_attributes
+        for key in ("vm_billing_energy_kwh", "vm_billing_energy_reading",
+                    "vm_billing_energy_start", "vm_billing_energy_end"):
+            attrs.pop(key, None)
+
+    def _close_billing_energy(self):
+        self._clear_billing_energy()
+        if self._billing_energy_task is not None:
+            self._billing_energy_task.cancel()
+
+    @callback
+    def _billing_energy_midnight(self, _now):
+        self._invalidate_billing_energy()
+
+    def _invalidate_billing_energy(self):
+        """Clear outdated derived data on a new period or register generation."""
+        self._clear_billing_energy()
+        # Do not publish a staged raw reading before its own deadline.
+        if self._live_signature() == self._published_live:
+            self.async_write_ha_state()
+            self._request_billing_energy()
+
+    def _request_billing_energy(self):
+        """One latest quantity job per direction; no balance or Recorder dependency."""
+        if self._attr_native_value is None or self._live_updates.closed:
+            return
+        runtime = self._epoch_runtime
+        if runtime is not None and not runtime.ready:
+            return
+        data = self._billing_data
+        generation = runtime.generation if runtime is not None else None
+        if runtime is not None and runtime.special:
+            data = {**data, "vm_live_epoch_context": runtime.calculation_context()}
+        state = measurement_state(self.hass, self._source)
+        current = reading_from_state(state)
+        if current is None or float(current) != self._published_live[0]:
+            return
+        observed = observation_time(state) if is_manual_source(self._source) else None
+        self._billing_energy_request = (self._billing_energy_ticket, generation,
+                                        data, current, dt_util.now(), observed)
+        if self._billing_energy_task is None or self._billing_energy_task.done():
+            self._billing_energy_task = self.hass.async_create_background_task(
+                self._async_billing_energy(), f"vm billing energy {self._entry_id}/{self._direction}")
+
+    async def _async_billing_energy(self):
+        try:
+            while self._billing_energy_request is not None and not self._live_updates.closed:
+                ticket, generation, data, current, now, observed = self._billing_energy_request
+                self._billing_energy_request = None
+                attrs = await self.hass.async_add_executor_job(
+                    _billing_energy_snapshot, data, self._entry_id, self._direction, current, now, observed)
+                runtime = self._epoch_runtime
+                if (ticket is not self._billing_energy_ticket or self._live_updates.closed
+                        or (runtime is not None and (not runtime.ready or runtime.generation != generation))
+                        or self._billing_energy_request is not None or now.date() != dt_util.now().date()):
+                    continue
+                target = self._attr_extra_state_attributes
+                changed = any(target.get(key) != value for key, value in attrs.items())
+                target.update(attrs)
+                # If a newer raw reading is waiting, its publication carries
+                # this derived result; never bypass the raw reading's gate.
+                if changed and self._live_signature() == self._published_live:
+                    self.async_write_ha_state()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("VerbrauchsMonitor: Abrechnungsmenge konnte nicht aktualisiert werden (%s/%s)",
+                              self._entry_id, self._direction)
+        finally:
+            self._billing_energy_task = None
+
+    @callback
+    def _epoch_evidence_changed(self, event):
+        self._epoch_runtime.request_refresh(event)
 
     def _copy_source_state(self) -> None:
         """Publish a normalized state without inventing fallback values."""
-        state = self.hass.states.get(self._source)
+        state = measurement_state(self.hass,self._source)
+        attrs = self._attr_extra_state_attributes
+        if self._billing_data is not None:
+            for key in ("vm_current_reading_source", "vm_current_reading_date", "vm_observed_at"):
+                attrs.pop(key, None)
+        if self._power_sources:
+            consumption, feed = (power_from_state(measurement_state(self.hass, source)) if source else None for source in self._power_sources)
+            feed, comparison = power_display(consumption, feed)
+            display = feed if self._attr_extra_state_attributes["vm_role"] == "feed_in_power" else consumption
+            self._attr_extra_state_attributes.update(vm_power_display=float(display) if display is not None else None, vm_power_comparison=comparison)
         if state is None or state.state in ("unknown", "unavailable"):
             self._attr_native_value = None
             self._attr_extra_state_attributes["source_status"] = (
@@ -623,7 +956,53 @@ class VerbrauchsMonitorMirrorSensor(SensorEntity):
         if value is None:
             self._attr_extra_state_attributes["source_status"] = "invalid"
             return
-        self._attr_extra_state_attributes["source_status"] = "ok"
+        if self._billing_data is not None:
+            if is_manual_source(self._source):
+                stamp = observation_time(state)
+                now = dt_util.now()
+                if stamp is None or stamp > now:
+                    self._attr_native_value = None
+                    attrs["source_status"] = "invalid"
+                    return
+                stamp = stamp.astimezone(now.tzinfo)
+                attrs.update(vm_current_reading_source="manual", vm_current_reading_date=stamp.date().isoformat(),
+                             vm_observed_at=stamp.isoformat())
+            else:
+                attrs["vm_current_reading_source"] = "automatic"
+        attrs["source_status"] = "ok"
+
+
+def _billing_energy_snapshot(data, entry_id, direction, current, now, observed=None):
+    """Pure quantity snapshot using the exact settlement boundary/epoch engine.
+
+    This path deliberately skips tariffs' monetary arithmetic, booking sums
+    and payment planning; it requires the same evidence for the energy spans.
+    """
+    from datetime import date
+    from .pricing import billing_window
+    from .settlement import pending_live_period
+    from .settlement_report import live_settlement_line
+    empty = dict(vm_billing_energy_kwh=None, vm_billing_energy_reading=None,
+                 vm_billing_energy_start=None, vm_billing_energy_end=None)
+    try:
+        if (current is None or direction in data.get("vm_contract_reset_unassigned", [])
+                or pending_live_period(data, direction, now.date())
+                or data.get(f"scheduled_{direction}_baseline_missing")):
+            return empty
+        period_data = dict(data)
+        if not any(period_data.get(key) for key in ("billing_period_months", "billing_period_end", "billing_end", "contract_end")):
+            period_data["billing_period_months"] = 12
+        start, end = billing_window(period_data, direction, date.max)
+        if (start is None or not start <= now.date() <= end or
+                (observed is not None and (observed > now or observed.astimezone(now.tzinfo).date() < start))):
+            return empty
+        line = live_settlement_line(data, entry_id, direction, current, start, now.date(),
+                                    as_of=now, energy_only=True)
+        return dict(vm_billing_energy_kwh=float(Decimal(line["energy_kwh"])),
+                    vm_billing_energy_reading=float(current), vm_billing_energy_start=start.isoformat(),
+                    vm_billing_energy_end=end.isoformat())
+    except (MissingBillingData, TypeError, ValueError, ArithmeticError, KeyError, IndexError):
+        return empty
 
 
 def _daily_sensor_display_name(direction: str) -> str:
@@ -777,25 +1156,28 @@ def _note_first_period_measurement(entity):
     entity._tracking_can_initialize = False
 
 
-def _schedule_sensor_restore(entity, coroutine, label, priority=20):
+def _schedule_sensor_restore(entity, coroutine, label, priority=20, *, identity=None):
     """Enqueue startup work without awaiting it; cancel on entity removal."""
     queue = getattr(entity, "_vm_startup_queue", None)
     if queue is not None:
-        entity.async_on_remove(queue.submit(label, priority, coroutine))
+        entity.async_on_remove(queue.submit(identity or label, priority, coroutine, label=label))
         return
     # Compatibility for individually constructed entities/test fixtures.
     async def restore():
         started = monotonic()
         try:
-            await coroutine()
+            details = await coroutine()
         except asyncio.CancelledError:
             raise
         except Exception:
             _LOGGER.exception("VerbrauchsMonitor: Initialisierung fehlgeschlagen (%s)", label)
-        finally:
-            elapsed = monotonic() - started
-            if elapsed >= 10:
-                _LOGGER.warning("VerbrauchsMonitor: Hintergrundinitialisierung %s dauerte %.2f s", label, elapsed)
+        else:
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                phases = ""
+                if isinstance(details, dict):
+                    phases = "; " + ", ".join(f"{name} {duration:.2f} s" for name, duration in details.items())
+                _LOGGER.debug("VerbrauchsMonitor: Hintergrundinitialisierung %s dauerte %.2f s%s",
+                              label, monotonic() - started, phases)
     hass = entity.hass or getattr(getattr(entity, "platform", None), "hass", None)
     task = hass.async_create_background_task(restore(), f"vm restore {label}")
     entity.async_on_remove(task.cancel)
@@ -807,6 +1189,239 @@ def _publish_restored_meter(entity, initial_state):
     if state is not None and state is not initial_state and not _is_transient_unavailable_state(state):
         entity._changed(SimpleNamespace(data={"new_state": state}))
     entity.async_write_ha_state()
+
+
+def _bind_epoch_runtime(entity):
+    """Share one direct acquisition subscription across enabled consumers.
+
+    Disabled mirror entities must not prevent accounting or period sensors
+    from initializing. Register the source listener before the startup gate
+    opens; release it only after the last consumer is removed.
+    """
+    runtime = getattr(entity, "_epoch_runtime", None)
+    if runtime is None:
+        return
+    if getattr(runtime, "_vm_entry_owned", False):
+        return
+    from .operational_epochs import EVIDENCE_CHANGED
+    hass = entity.hass or getattr(entity.platform, "hass", None)
+    users = getattr(runtime, "_vm_users", None)
+    if users is None:
+        users = runtime._vm_users = set()
+    if entity in users:
+        return
+    if not users:
+        runtime.closed = False
+        runtime.ready = False
+        runtime.started = False
+        runtime._refresh_requested = True
+        source = runtime.meter[f"{runtime.direction}_entity"]
+        @callback
+        def changed(event):
+            runtime.observe(event.data.get("new_state"))
+        runtime._vm_unsubscribe = [
+            async_track_state_change_event(hass, [source], changed),
+            hass.bus.async_listen(EVIDENCE_CHANGED, runtime.request_refresh),
+        ]
+        runtime.observe(measurement_state(hass, source))
+        label = f"{runtime.meter['id']}/{runtime.direction}/register_epochs"
+        queue = getattr(entity, "_vm_startup_queue", None)
+        if queue is not None:
+            runtime._vm_cancel_start = queue.submit(label, 0, runtime.async_start)
+        else:
+            task = hass.async_create_background_task(runtime.async_start(), f"vm restore {label}")
+            runtime._vm_cancel_start = task.cancel
+    users.add(entity)
+    def detach():
+        users.discard(entity)
+        if not users:
+            runtime.close()
+            runtime._vm_cancel_start()
+            for unsubscribe in runtime._vm_unsubscribe:
+                unsubscribe()
+    entity.async_on_remove(detach)
+
+
+def _subscribe_epoch_accounting(entity, refresh):
+    runtime = getattr(entity, "_epoch_runtime", None)
+    if runtime is None:
+        return
+    from .operational_epochs import RUNTIME_CHANGED
+    @callback
+    def changed(event):
+        if runtime.matches(event):
+            refresh()
+    entity.async_on_remove(entity.hass.bus.async_listen(RUNTIME_CHANGED, changed))
+
+
+
+async def _restore_local_period_anchor(entity, key, start, *, daily):
+    """Restore an exact or explicitly partial period from the own archive.
+
+    The entry-owned runtime only exists in actual automatic acquisition; legacy
+    standalone/manual paths retain their existing handling. Never manufacture a
+    midnight value from a later observation.
+    """
+    runtime = getattr(entity, '_epoch_runtime', None)
+    if runtime is None or not getattr(runtime, '_vm_entry_owned', False):
+        return False
+    try:
+        from .database import archived_period_anchor
+        from .operational_epochs import stamp
+        from .backup_gate import async_database_job
+        row = await async_database_job(entity.hass, archived_period_anchor,
+            entity.hass, runtime.meter, runtime.direction, start, dt_util.now())
+    except (ImportError, AttributeError, OSError):
+        return False
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        # Do not let Recorder pick a side of a contradictory local anchor.
+        entity._ready = False
+        return True
+    if row is None:
+        return False
+    at, value = row
+    value = float(value)
+    if entity._last_current is not None and value < entity._last_current and not runtime.special:
+        return False
+    entity._baseline = value
+    entity._period_start_at = at
+    entity._offset = 0.0
+    entity._ready = True
+    if daily:
+        entity._baseline_date = key
+        entity._baseline_partial = stamp(at) != stamp(start)
+        await entity._save_baseline()
+    else:
+        entity._period_key = key
+        entity._partial = stamp(at) != stamp(start)
+        await entity._save()
+    return True
+
+def _independent_period_capture(entity):
+    """Only throttle derived checkpoints if an entry-owned raw archive exists."""
+    runtime = getattr(entity, "_epoch_runtime", None)
+    return bool(runtime and getattr(runtime, "_vm_entry_owned", False)
+                and runtime.ready and not getattr(runtime, "_capture_error", None))
+
+
+def _derived_updates(entity):
+    """Separate calendar publication deadlines from source capture."""
+    if not hasattr(entity, "_derived_updates"):
+        entity._derived_updates = LatestUpdate(LONG_PERIOD if hasattr(entity, "_period") else DAILY)
+        entity.async_on_remove(entity._derived_updates.close)
+    return entity._derived_updates
+
+
+def _subscribe_epoch_period(entity):
+    runtime = getattr(entity, "_epoch_runtime", None)
+    if runtime is None:
+        return
+    from .operational_epochs import RUNTIME_CHANGED
+
+    @callback
+    def refresh(event):
+        if runtime.matches(event):
+            entity._changed(SimpleNamespace(data={"new_state": measurement_state(entity.hass, entity._source)}))
+    entity.async_on_remove(entity.hass.bus.async_listen(RUNTIME_CHANGED, refresh))
+    def remove():
+        task = getattr(entity, "_epoch_calculation_task", None)
+        if task is not None:
+            task.cancel()
+    entity.async_on_remove(remove)
+    _epoch_period_update(entity, measurement_state(entity.hass, entity._source))
+
+
+def _epoch_period_update(entity, state):
+    """Coalesce evidence-backed period calculations; never publish a guessed delta."""
+    runtime = getattr(entity, "_epoch_runtime", None)
+    if runtime is None:
+        return False
+    runtime.observe(state)
+    if not runtime.special:
+        if getattr(entity, "_epoch_signature", None) is not None:
+            _derived_updates(entity).cancel()
+            entity._epoch_ticket = None
+            entity._epoch_signature = None
+            entity._epoch_calculation_request = None
+        return False
+    from .meter_readings import timestamped_sample
+    from .operational_epochs import stamp
+    sample = timestamped_sample(state, runtime.meter, runtime.direction)
+    now = dt_util.now()
+    daily = not hasattr(entity, "_period")
+    key = now.date().isoformat() if daily else _period_key_and_start(now, entity._period)[0]
+    valid = (runtime.ready and sample is not None and not getattr(entity, "_legacy_unit_blocked", False)
+             and dt_util.as_local(stamp(sample["at"])).date().isoformat() >= key)
+    signature = (getattr(runtime, "generation", None), key, valid,
+                 Decimal(str(sample["value"])) if valid else None)
+    previous = getattr(entity, "_epoch_signature", None)
+    if signature == previous:
+        return True
+    entity._epoch_signature = signature
+    urgent = previous is None or previous[:3] != signature[:3] or (valid and signature[3] < previous[3])
+    if urgent:
+        entity._epoch_ticket = object()
+        _derived_updates(entity).cancel()
+        entity._epoch_calculation_request = None
+        entity._epoch_value = None
+    if not valid:
+        entity.async_write_ha_state()
+        return True
+    _derived_updates(entity).request(
+        lambda: _calculate_epoch_period(entity, state, sample, key, daily, runtime, signature),
+        immediate=urgent)
+    return True
+
+
+def _calculate_epoch_period(entity, state, sample, key, daily, runtime, signature):
+    """Compute only a current, validated sample. Never re-observe delayed samples."""
+    from .operational_epochs import period_energy_from_context
+    if not runtime.ready or runtime.generation != signature[0] or not runtime.special:
+        return
+    now = dt_util.now()
+    if key != (now.date().isoformat() if daily else _period_key_and_start(now, entity._period)[0]):
+        return
+    key_attr = "_baseline_date" if daily else "_period_key"
+    save = entity._save_baseline if daily else entity._save
+    if getattr(entity, key_attr) != key:
+        setattr(entity, key_attr, key)
+        entity._baseline = float(sample["value"])
+        entity._current = entity._last_current = entity._baseline
+        entity._period_start_at = sample["at"]
+        entity._offset = 0.0
+        entity._ready = True
+        if daily:
+            entity._baseline_partial = True
+        else:
+            entity._partial = True
+        if not daily:
+            entity.hass.async_create_task(save())
+    # Persist the actual latest raw sample for restart-safe drop capture. Do
+    # not rebase the period or discard an unresolved decrease.
+    if daily:
+        entity._current = entity._last_current = float(sample["value"])
+        entity._remember_sample(state)
+        entity.hass.async_create_task(save())
+    if not entity._ready or entity._baseline is None or not entity._period_start_at:
+        entity.async_write_ha_state()
+        return True
+    entity._epoch_calculation_request = (entity._epoch_ticket, runtime.generation, runtime.calculation_context(),
+        entity._period_start_at, sample["at"], entity._baseline, sample["value"], entity._offset)
+
+    async def calculate():
+        while entity._epoch_calculation_request is not None:
+            request = entity._epoch_calculation_request
+            entity._epoch_calculation_request = None
+            ticket, generation, *args = request
+            value = await entity.hass.async_add_executor_job(period_energy_from_context, *args)
+            if (runtime.ready and runtime.special and generation == runtime.generation
+                    and ticket is entity._epoch_ticket and entity._epoch_calculation_request is None
+                    and not entity._derived_updates.closed):
+                entity._epoch_value = None if value is None else round(float(value), 6)
+                entity.async_write_ha_state()
+    task = getattr(entity, "_epoch_calculation_task", None)
+    if task is None or task.done():
+        entity._epoch_calculation_task = entity.hass.async_create_task(calculate())
 
 
 def _wait_for_legacy_unit(entity, stored):
@@ -853,6 +1468,7 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
         self._startup_reset_lock = getattr(entry, "vm_reset_lock", None)
         self._entry_id = entry.entry_id
         self._direction = direction
+        self._epoch_runtime = getattr(entry, "vm_epoch_runtime", {}).get(direction)
         self._source = entry.data.get(CONF_CONSUMPTION_ENTITY if direction == "consumption" else CONF_FEED_IN_ENTITY)
         name = entry.data.get(CONF_METER_NAME, "Stromzähler")
         slug = slugify_meter_name(name)
@@ -884,6 +1500,7 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
         """Restore baseline and subscribe to source and local-midnight events."""
         await super().async_added_to_hass()
         await _async_migrate_entity_id(self)
+        _bind_epoch_runtime(self)
         # R155 initially registered the entity with an abbreviated registry name
         # on some HA versions. Correct only that known generated label; preserve
         # any deliberate user rename.
@@ -910,7 +1527,7 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
         self._last_valid_sample = stored.get("last_valid_sample")
         self._prior_valid_sample = stored.get("prior_valid_sample")
         today = dt_util.now().date().isoformat()
-        state = self.hass.states.get(self._source) if self._source else None
+        state = measurement_state(self.hass,self._source) if self._source else None
         self._current = self._valid_reading(reading_from_state(state))
         if legacy_period_unit_pending(stored, state):
             _wait_for_legacy_unit(self, stored)
@@ -967,6 +1584,7 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
         if self._source:
             self.async_on_remove(async_track_state_change_event(self.hass, [self._source], self._changed))
         self.async_on_remove(async_track_time_change(self.hass, self._midnight, hour=0, minute=0, second=0))
+        _subscribe_epoch_period(self)
         _publish_restored_meter(self, state)
 
     @staticmethod
@@ -1003,13 +1621,15 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
         )
 
     async def _restore_midnight_baseline(self, today: str):
-        """Recover today's first reading from Recorder; never invent a zero baseline."""
+        """Use a locally captured anchor before optional Recorder recovery; never invent a baseline."""
         if not self._source:
+            return
+        from datetime import datetime, time
+        midnight = dt_util.as_local(datetime.combine(dt_util.now().date(), time.min, tzinfo=dt_util.now().tzinfo))
+        if await _restore_local_period_anchor(self, today, midnight, daily=True):
             return
         try:
             from homeassistant.components.recorder import get_instance, history
-            from datetime import datetime, time
-            midnight = dt_util.as_local(datetime.combine(dt_util.now().date(), time.min, tzinfo=dt_util.now().tzinfo))
             recorder_instance = get_instance(self.hass)
             rows = await recorder_instance.async_add_executor_job(
                 history.get_significant_states,
@@ -1025,7 +1645,10 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
                 False,
             )
             states = rows.get(self._source, []) if isinstance(rows, dict) else []
-            candidates = [self._valid_reading(reading_from_state(item)) for item in states]
+            from .automatic_readings import meter_mutations, apply_state_overrides
+            from .backup_gate import async_database_job
+            overrides = await async_database_job(self.hass,meter_mutations,self.hass,{**self._data,"id":self._entry_id},self._direction)
+            candidates = [self._valid_reading(value) for _,value in apply_state_overrides(overrides,states,self._source,start=midnight,end=dt_util.now())]
             candidates = [value for value in candidates if value is not None]
             if self._last_current is not None:
                 candidates = [value for value in candidates if value >= self._last_current]
@@ -1041,6 +1664,10 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
             # are represented only in long-term statistics. Reconstruct the
             # midnight baseline from the cumulative statistics sum instead.
             try:
+                # Aggregated Recorder statistics cannot be patched by exact
+                # local corrections; use the documented partial-day fallback.
+                if overrides:
+                    raise ValueError("Corrected raw history requires exact observations")
                 from homeassistant.components.recorder import statistics
                 rows = await recorder_instance.async_add_executor_job(
                     _energy_statistics, statistics.statistics_during_period,
@@ -1052,7 +1679,7 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
                     for item in rows.get(self._source, [])
                     if isinstance(item, dict) and item.get("start") is not None
                 ]
-                current_state = self.hass.states.get(self._source)
+                current_state = measurement_state(self.hass,self._source)
                 current_reading = self._valid_reading(reading_from_state(current_state))
                 inferred = _infer_daily_baseline_from_statistics(current_reading, points)
                 if inferred is not None:
@@ -1095,9 +1722,10 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
                     pass
             self._last_valid_sample = sample
 
-    async def _save_baseline(self):
+    def _save_baseline(self):
+        """Capture the exact observation before scheduling the asynchronous save."""
         _note_first_period_measurement(self)
-        await self._store.async_save({
+        return self._store.async_save({
             "date": self._baseline_date,
             "measurement_unit": "kWh",
             "baseline": self._baseline,
@@ -1114,9 +1742,15 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
     @callback
     def _changed(self, event):
         state = event.data.get("new_state")
+        if _epoch_period_update(self, state):
+            self._period_checkpoint_pending = False
+            return
         if _is_transient_unavailable_state(state):
             return
         value, status = validate_reading(reading_from_state(state), self._current)
+        urgent = (status == "decreased" or not self._ready
+                  or self._baseline_date != dt_util.now().date().isoformat()
+                  or getattr(self, "_tracking_can_initialize", False))
         if status == "decreased":
             if self._confirmed_meter_change(self._current):
                 value = reading_from_state(state)
@@ -1127,6 +1761,8 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
                 _LOGGER.warning("VerbrauchsMonitor: rückläufiger Messwert ignoriert (%s): %s < %s", self._source, state.state, self._current)
                 return
         elif status == "accepted":
+            if not urgent and self._current == self._last_current == float(value):
+                return
             now = dt_util.now()
             today = now.date().isoformat()
             if self._baseline_date != today or not self._ready:
@@ -1139,11 +1775,23 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
             self._current = float(value)
             self._last_current = float(value)
             self._remember_sample(state)
-            self.hass.async_create_task(self._save_baseline())
+            if urgent or not _independent_period_capture(self):
+                self._period_checkpoint_pending = False
+                self.hass.async_create_task(self._save_baseline())
+            else:
+                self._period_checkpoint_pending = True
         else:
             _LOGGER.warning("VerbrauchsMonitor: ungültiger Messwert ignoriert (%s): %r", self._source, state.state if state else None)
             return
         _note_first_period_measurement(self)
+        if urgent:
+            self._period_checkpoint_pending = False
+        _derived_updates(self).request(self._publish_daily, immediate=urgent)
+
+    def _publish_daily(self):
+        if getattr(self, "_period_checkpoint_pending", False):
+            self._period_checkpoint_pending = False
+            self.hass.async_create_task(self._save_baseline())
         self.async_write_ha_state()
 
     def _apply_meter_change(self, new_reading, last_reading):
@@ -1174,7 +1822,11 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
     @callback
     def _midnight(self, now):
         """Start a new daily interval using the current cumulative meter reading."""
-        state = self.hass.states.get(self._source) if self._source else None
+        _derived_updates(self).cancel()
+        self._period_checkpoint_pending = False
+        state = measurement_state(self.hass,self._source) if self._source else None
+        if _epoch_period_update(self, state):
+            return
         value, status = validate_reading(reading_from_state(state), self._last_current)
         if status == "decreased":
             if self._confirmed_meter_change(self._last_current):
@@ -1204,6 +1856,8 @@ class VerbrauchsMonitorDailyEnergySensor(SensorEntity):
 
     @property
     def native_value(self):
+        if getattr(self, "_epoch_runtime", None) is not None and self._epoch_runtime.special:
+            return getattr(self, "_epoch_value", None) if self._epoch_runtime.ready else None
         if not self._ready or self._baseline is None or self._current is None:
             return None
         delta = _daily_energy_delta(self._current, self._baseline)
@@ -1264,6 +1918,9 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
     _attr_device_class = "energy"
     _attr_icon = "mdi:counter"
     _attr_should_poll = False
+    # Long calendar periods do not need a state-machine write for every
+    # source report; the independent acquisition retains original observations.
+    _publication_interval = LONG_PERIOD
 
     def __init__(self, entry, direction: str, period: str) -> None:
         self._entry_id = entry.entry_id
@@ -1271,6 +1928,7 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
         self._startup_reset_cache = getattr(entry, "vm_reset_cache", None)
         self._startup_reset_lock = getattr(entry, "vm_reset_lock", None)
         self._direction = direction
+        self._epoch_runtime = getattr(entry, "vm_epoch_runtime", {}).get(direction)
         self._period = period
         self._source = entry.data.get(CONF_CONSUMPTION_ENTITY if direction == "consumption" else CONF_FEED_IN_ENTITY)
         name = entry.data.get(CONF_METER_NAME, "Stromzähler")
@@ -1294,17 +1952,23 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
         self._offset = 0.0
         self._last_current = None
         self._ready = False
+        self._period_publish_handle = None
+        self._period_last_published = None
+        self._period_publication_cleanup_registered = False
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         await _async_migrate_entity_id(self)
+        _bind_epoch_runtime(self)
+        self._register_period_publication_cleanup()
         _schedule_sensor_restore(self, self._async_restore_startup, f"{self._entry_id}/{self._direction}/{self._period}", priority=20)
 
     async def _async_restore_startup(self):
         """Load persisted state before subscribing or publishing period values."""
+        self._register_period_publication_cleanup()
         self._store = Store(self.hass, 1, f"{DOMAIN}_{self._period}_{self._entry_id}_{self._direction}")
         today_key, period_start = _period_key_and_start(dt_util.now(), self._period)
-        state = self.hass.states.get(self._source) if self._source else None
+        state = measurement_state(self.hass,self._source) if self._source else None
         self._current = self._valid_reading(reading_from_state(state))
         stored = await self._store.async_load() or {}
         self._tracking_can_initialize = not stored and not any(
@@ -1363,6 +2027,7 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
         # One lightweight check at local midnight; the persisted period key
         # decides whether this sensor actually needs a rollover.
         self.async_on_remove(async_track_time_change(self.hass, self._boundary, hour=0, minute=0, second=0))
+        _subscribe_epoch_period(self)
         _publish_restored_meter(self, state)
 
     @staticmethod
@@ -1398,6 +2063,8 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
     async def _restore_period_baseline(self, period_key, period_start):
         if not self._source:
             return
+        if await _restore_local_period_anchor(self, period_key, period_start, daily=False):
+            return
         try:
             from homeassistant.components.recorder import get_instance, history
             recorder = get_instance(self.hass)
@@ -1405,7 +2072,10 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
                 history.get_significant_states, self.hass, period_start, None,
                 [self._source], None, True, False, False, False, False,
             )
-            values = [self._valid_reading(reading_from_state(item)) for item in rows.get(self._source, [])]
+            from .automatic_readings import meter_mutations, apply_state_overrides
+            from .backup_gate import async_database_job
+            overrides = await async_database_job(self.hass,meter_mutations,self.hass,{**self._data,"id":self._entry_id},self._direction)
+            values = [self._valid_reading(value) for _,value in apply_state_overrides(overrides,rows.get(self._source, []),self._source,start=period_start,end=dt_util.now())]
             values = [value for value in values if value is not None]
             if self._last_current is not None:
                 values = [value for value in values if value >= self._last_current]
@@ -1439,9 +2109,47 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
             "applied_exchange_ids": getattr(self, "_applied_exchange_ids", []),
         })
 
+    def _register_period_publication_cleanup(self):
+        if not self._period_publication_cleanup_registered:
+            self.async_on_remove(self._cancel_period_publication)
+            self._period_publication_cleanup_registered = True
+
+    @callback
+    def _cancel_period_publication(self):
+        handle, self._period_publish_handle = self._period_publish_handle, None
+        if handle is not None:
+            handle.cancel()
+
+    @callback
+    def _flush_period_publication(self):
+        """Publish the latest in-memory period value, not an old event."""
+        self._period_publish_handle = None
+        self._period_last_published = asyncio.get_running_loop().time()
+        if getattr(self, "_period_checkpoint_pending", False):
+            self._period_checkpoint_pending = False
+            self.hass.async_create_task(self._save())
+        self.async_write_ha_state()
+
+    @callback
+    def _publish_period_update(self, *, immediate=False):
+        """Coalesce normal HA publications, but never defer a new baseline."""
+        loop = asyncio.get_running_loop()
+        last = self._period_last_published
+        if immediate or last is None or loop.time() >= last + self._publication_interval:
+            self._cancel_period_publication()
+            self._flush_period_publication()
+        elif self._period_publish_handle is None:
+            self._period_publish_handle = loop.call_at(
+                last + self._publication_interval, self._flush_period_publication)
+
     @callback
     def _changed(self, event):
         state = event.data.get("new_state")
+        if _epoch_period_update(self, state):
+            self._period_checkpoint_pending = False
+            self._cancel_period_publication()
+            self._period_last_published = None
+            return
         if _is_transient_unavailable_state(state):
             return
         value, status = validate_reading(reading_from_state(state), self._current)
@@ -1463,9 +2171,10 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
                     self._ready = True
                 else:
                     self._apply_meter_change(value, self._current)
+                self._period_checkpoint_pending = False
                 self.hass.async_create_task(self._save())
                 _note_first_period_measurement(self)
-                self.async_write_ha_state()
+                self._publish_period_update(immediate=True)
             else:
                 _LOGGER.warning("VerbrauchsMonitor: rückläufiger Messwert ignoriert (%s): %s < %s", self._source, state.state, self._current)
             return
@@ -1482,23 +2191,35 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
             self._offset = 0.0
             self._partial = True
             self._ready = True
+            self._period_checkpoint_pending = False
             self.hass.async_create_task(self._save())
             _note_first_period_measurement(self)
-            self.async_write_ha_state()
+            self._publish_period_update(immediate=True)
+            return
+        # Identical reading reports (e.g. changes to source attributes) do
+        # not change this derived snapshot. Raw capture above remains intact.
+        if (self._ready and self._baseline is not None and
+                self._current == self._last_current == value and
+                not getattr(self, "_tracking_can_initialize", False)):
             return
         self._current = value
         self._last_current = value
-        self.hass.async_create_task(self._save())
-        if not self._ready and self._baseline is None:
+        initial = not self._ready and self._baseline is None
+        if initial:
             key, _ = _period_key_and_start(dt_util.now(), self._period)
             self._baseline = value
             self._period_key = key
             self._period_start_at = dt_util.now().isoformat()
             self._partial = True
             self._ready = True
-            self.hass.async_create_task(self._save())
+        first_tracking = getattr(self, "_tracking_can_initialize", False)
         _note_first_period_measurement(self)
-        self.async_write_ha_state()
+        if initial or first_tracking or not _independent_period_capture(self):
+            self.hass.async_create_task(self._save())
+            self._period_checkpoint_pending = False
+        else:
+            self._period_checkpoint_pending = True
+        self._publish_period_update(immediate=initial or first_tracking)
 
     def _apply_meter_change(self, new_reading, last_reading):
         """Close the previous meter segment and continue with the replacement."""
@@ -1548,7 +2269,12 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
         If the source has no valid value at midnight, keep the last persisted
         state. The first later valid source update establishes the new baseline.
         """
-        state = self.hass.states.get(self._source) if self._source else None
+        state = measurement_state(self.hass,self._source) if self._source else None
+        if _epoch_period_update(self, state):
+            self._period_checkpoint_pending = False
+            self._cancel_period_publication()
+            self._period_last_published = None
+            return
         value, status = validate_reading(reading_from_state(state), self._last_current)
         key, _ = _period_key_and_start(dt_util.now(), self._period)
         if status == "decreased":
@@ -1573,12 +2299,15 @@ class VerbrauchsMonitorPeriodEnergySensor(SensorEntity):
         self._partial = False
         self._offset = 0.0
         self._ready = True
+        self._period_checkpoint_pending = False
         self.hass.async_create_task(self._save())
         _note_first_period_measurement(self)
-        self.async_write_ha_state()
+        self._publish_period_update(immediate=True)
 
     @property
     def native_value(self):
+        if getattr(self, "_epoch_runtime", None) is not None and self._epoch_runtime.special:
+            return getattr(self, "_epoch_value", None) if self._epoch_runtime.ready else None
         if not self._ready or self._baseline is None or self._current is None or self._current < self._baseline:
             return None
         return round(self._offset + self._current - self._baseline, 6)
@@ -1612,13 +2341,22 @@ def _billing_direction_data(entry, direction):
     if contract:
         marker = entry.data.get(f"{direction}_baseline_period_start")
         data["billing_period_start"] = marker or contract.get("billing_period_start") or contract.get("billing_start") or contract.get("contract_start")
-        if marker != entry.data.get("billing_period_start") or not marker:
-            data.pop("billing_period_end", None)
-            data.pop("billing_end", None)
+        # A directional contract's duration is authoritative. A previous
+        # meter-side cutoff must not shorten a revised contract period.
+        for key in ("contract_start", "contract_end", "billing_period_months"):
+            if key not in contract:
+                data.pop(key, None)
+        data.pop("billing_start", None)
+        for key in ("billing_period_end", "billing_end"):
+            data.pop(key, None)
+            if not contract.get("billing_period_months") and not marker and contract.get(key):
+                data[key] = contract[key]
         data["bookings"] = [booking for booking in entry.data.get("bookings", [])
                                   if not booking.get("contract_id") or str(booking.get("contract_id")) == str(contract.get("id"))]
         data["monthly_advances"] = [record for record in entry.data.get("monthly_advances", [])
                                           if not record.get("contract_id") or str(record.get("contract_id")) == str(contract.get("id"))]
+        data["advance_rates"] = [record for record in entry.data.get("advance_rates", [])
+                                      if not record.get("contract_id") or str(record.get("contract_id")) == str(contract.get("id"))]
     return data
 
 
@@ -1635,6 +2373,7 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
         self._data = _billing_direction_data(entry, direction)
         self._entry_id = entry.entry_id
         self._direction = direction
+        self._epoch_runtime = getattr(entry, "vm_epoch_runtime", {}).get(direction)
         name = entry.data.get(CONF_METER_NAME, "Stromzähler")
         slug = slugify_meter_name(name)
         self._source = entry.data.get(CONF_CONSUMPTION_ENTITY) if direction == "consumption" else entry.data.get(CONF_FEED_IN_ENTITY)
@@ -1652,7 +2391,7 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
             "direction": direction,
             "meter_name": name,
             "meter_status": entry.data.get("meter_status", "aktiv"),
-            "meter_number": entry.data.get(CONF_METER_NUMBER),
+            "meter_number": entry.data.get("physical_registers", {}).get(direction, {}).get("number", entry.data.get(CONF_METER_NUMBER)),
             "contract_name": entry.data.get(CONF_CONTRACT_NAME),
             "contract_number": entry.data.get(CONF_CONTRACT_NUMBER),
             "baseline_reading": self._baseline,
@@ -1665,14 +2404,21 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
         """Register a lightweight entity; account after platform setup."""
         await super().async_added_to_hass()
         await _async_migrate_entity_id(self)
+        _bind_epoch_runtime(self)
         self._balance_task = None
+        self._balance_updates = LatestUpdate(BALANCE)
         self._balance_dirty = False
+        self._balance_clock_handle = None
         self._balance_initializing = True
         self._balance_last_started = None
         self._balance_removed = False
         self.async_on_remove(self._cancel_balance_refresh)
-        _schedule_sensor_restore(self, self._async_initialize_balance,
-                                 f"{self._entry_id}/{self._direction}/balance", priority=10)
+        queue = getattr(self, "_vm_startup_queue", None)
+        if queue is not None:
+            self.async_on_remove(queue.submit_balance(self._entry_id, self._direction, self._async_initialize_balance))
+        else:
+            _schedule_sensor_restore(self, self._async_initialize_balance,
+                                     f"{self._entry_id}/{self._direction}/balance", priority=10)
 
     async def _async_initialize_balance(self):
         """Subscribe before reading, so changes during initial I/O are retained."""
@@ -1681,6 +2427,7 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
         self.async_on_remove(async_track_time_change(
             self.hass, self._periodic_accounting_refresh, hour=0, minute=0, second=0
         ))
+        _subscribe_epoch_accounting(self, self._request_balance_refresh)
         try:
             await self._async_calculate_balance()
         finally:
@@ -1691,11 +2438,18 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
     def _cancel_balance_refresh(self):
         """Stop publication and cancel the coalesced worker on entity removal."""
         self._balance_removed = True
+        self._balance_updates.close()
+        if self._balance_clock_handle is not None:
+            self._balance_clock_handle.cancel()
+            self._balance_clock_handle = None
         if self._balance_task is not None:
             self._balance_task.cancel()
 
-    def _request_balance_refresh(self):
-        """Coalesce rapid readings; at most one calculation per second."""
+    def _request_balance_refresh(self, *, immediate=True):
+        """Schedule one accounting job for changed readings or explicit corrections."""
+        self._balance_updates.request(self._start_balance, immediate=immediate)
+
+    def _start_balance(self):
         if self._balance_removed:
             return
         self._balance_dirty = True
@@ -1707,10 +2461,11 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
         try:
             await asyncio.sleep(0)
             while self._balance_dirty and not self._balance_removed:
-                if self._balance_last_started is not None:
-                    await asyncio.sleep(max(0, 1 - (monotonic() - self._balance_last_started)))
-                self._balance_dirty = False
-                await self._async_calculate_balance()
+                # Serialize expensive live recalculations across this HA instance.
+                lock = self.hass.data.setdefault(DOMAIN + "_live_balance_lock", asyncio.Lock())
+                async with lock:
+                    self._balance_dirty = False
+                    await self._async_calculate_balance()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1725,60 +2480,172 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
 
     @callback
     def _changed(self, event):
-        """Coalesce live source changes without blocking the state callback."""
-        self._request_balance_refresh()
+        """Ignore attribute noise and bypass the normal delay for invalidations."""
+        state = measurement_state(self.hass, self._source)
+        key = self._balance_input(state)
+        old = getattr(self, "_last_balance_input", None)
+        if key == old:
+            return
+        self._last_balance_input = key
+        urgent = (old is None or key[1:] != old[1:] or key[0] is None
+                  or old[0] is None or key[0] < old[0] or is_manual_source(self._source))
+        self._request_balance_refresh(immediate=urgent)
+
+    def _balance_input(self, state):
+        """Use normalized counter and validity, never a reporting timestamp."""
+        return (reading_from_state(state), _is_transient_unavailable_state(state),
+                (getattr(state, "attributes", None) or {}).get("unit_of_measurement"),
+                observation_time(state) if is_manual_source(self._source) else None)
 
     async def _async_calculate_balance(self):
         """Capture HA inputs on-loop; apply one complete executor result on-loop."""
         from copy import deepcopy
         from .meter_readings import current_reading
         self._balance_last_started = monotonic()
-        state = self.hass.states.get(self._source) if self._source else None
-        unavailable = _is_transient_unavailable_state(state)
+        if getattr(self, "_balance_clock_handle", None) is not None:
+            self._balance_clock_handle.cancel()
+            self._balance_clock_handle = None
+        self._balance_updates.cancel()
+        self._balance_updates.last = asyncio.get_running_loop().time()
+        state = measurement_state(self.hass,self._source) if self._source else None
+        input_key = self._last_balance_input = self._balance_input(state)
+        runtime = getattr(self, "_epoch_runtime", None)
+        if runtime is not None:
+            runtime.observe(state)
+        unavailable = _is_transient_unavailable_state(state) or bool(runtime and not runtime.ready)
+        now = dt_util.now()
+        stamp = observation_time(state) if is_manual_source(self._source) else None
+        manual = is_manual_source(self._source)
         current = None if unavailable else current_reading(state)
+        if manual and (stamp is None or stamp > now):
+            unavailable = True
+        observed = stamp.astimezone(now.tzinfo) if manual and stamp is not None and not unavailable else None
+        data = deepcopy(self._data)
+        generation = runtime.generation if runtime else None
+        if runtime and runtime.special and runtime.ready:
+            data["vm_live_epoch_context"] = runtime.calculation_context()
         value, attrs = await self.hass.async_add_executor_job(
-            self._calculate_native_value, deepcopy(self._data), self._entry_id, self._direction,
-            current, dt_util.now().date(), unavailable,
+            self._calculate_native_value, data, self._entry_id, self._direction,
+            current, now, unavailable, observed,
         )
+        if (runtime and generation != runtime.generation) or now.date() != dt_util.now().date():
+            self._balance_dirty = True
+            return
+        self._epoch_accounting_generation = generation
         if not self._balance_removed:
+            if attrs.get("billing_status") == "calculation_error" and self._attr_extra_state_attributes.get("vm_billing_error") != attrs.get("vm_billing_error"):
+                _LOGGER.warning("VerbrauchsMonitor: Abrechnung nicht berechenbar (%s/%s): %s", self._entry_id, self._direction, attrs.get("vm_billing_error"))
+            # Do not publish a completed calculation after a loss/reset of its source.
+            latest = self._balance_input(measurement_state(self.hass, self._source) if self._source else None)
+            initial = input_key
+            if latest[1:] != initial[1:] or (latest[0] is not None and current is not None and latest[0] < current) or (latest[0] is None and current is not None):
+                self._balance_dirty = True
+                return
             self._attr_extra_state_attributes = {**self._balance_static_attrs, **attrs}
             self._cached_native_value = value
             self.async_write_ha_state()
+            # Only time-dependent charges require a wakeup with a quiet source.
+            if (attrs.get("vm_annual_base_gross") and self._data.get("vm_base_charge_owner", True)
+                    and not self._balance_dirty and self._balance_updates.handle is None):
+                self._balance_clock_handle = asyncio.get_running_loop().call_later(60, self._clock_balance_refresh)
+
+    def _clock_balance_refresh(self):
+        self._balance_clock_handle = None
+        self._request_balance_refresh(immediate=False)
 
     @property
     def native_value(self):
         """Return the last completed accounting result without recalculation."""
-        return getattr(self, "_cached_native_value", None)
+        runtime = getattr(self, "_epoch_runtime", None)
+        return None if runtime and (not runtime.ready or getattr(self,"_epoch_accounting_generation",None) != runtime.generation) else getattr(self, "_cached_native_value", None)
 
     @staticmethod
-    def _calculate_native_value(data, entry_id, direction, current, today, unavailable):
+    def _calculate_native_value(data, entry_id, direction, current, today, unavailable, observed=None):
         """Calculate an isolated accounting snapshot, without accessing HA or entity state."""
-        attrs = {}
-        from datetime import date
+        from datetime import date, datetime, time
         from decimal import Decimal
-        attrs["vm_balance_reconciled"] = False
-        attrs["billing_status"] = "billing_data_incomplete"
-        if direction in data.get("vm_contract_reset_unassigned", []):
-            attrs["billing_status"] = "missing_contract"
-            return None, attrs
-        if direction == "consumption" and data.get("scheduled_consumption_baseline_missing"):
-            attrs["billing_status"] = "missing_scheduled_tariff_baseline"
-            return None, attrs
-        if unavailable:
-            attrs["billing_status"] = "source_unavailable"
-            return None, attrs
+        from .pricing import billing_window, gross_from_net, annual_directional_base, tariff_intervals
+        attrs = {"vm_balance_reconciled": False, "billing_status": "calculation_error"}
+        original_today = today
+        now = today if isinstance(today, datetime) else datetime.combine(today, time.min)
+        today = now.date()
+        contract = data.get("vm_direction_contracts", {}).get(direction) or {}
+        attrs["vm_contract_id"] = contract.get("id")
+        attrs["vm_base_charge_owner"] = (direction == "consumption" or bool((contract or data).get("feed_in_base_price_net"))) and data.get("vm_base_charge_owner", True)
+        attrs["vm_advance_owner"] = data.get("vm_advance_owners", {}).get(direction, True)
+        attrs["vm_advance_meter_ids"] = data.get("vm_contract_advance_schedules", {}).get(direction, {}).get("meter_ids", [str(entry_id)])
         try:
-            from .pricing import billing_window
             from .settlement_report import live_settlement_line
-            start_date, cutoff = billing_window(data, direction, today)
-            # The header uses the contract-specific full period, not the live cutoff.
-            planned_start, planned_end = billing_window({**data, "billing_period_months": data.get("billing_period_months") or 12}, direction, date.max)
+            from .settlement import pending_live_period
+            pending_period = pending_live_period(data, direction, today)
+            if pending_period:
+                attrs.update(vm_billing_period_start=pending_period[0].isoformat(),
+                             vm_billing_period_end=pending_period[1].isoformat(),
+                             billing_status="settlement_pending")
+                if current is not None and not unavailable:
+                    attrs["vm_current_reading"] = float(current)
+                return None, attrs
+            period_data = dict(data)
+            if not any(period_data.get(key) for key in ("billing_period_months", "billing_period_end", "billing_end", "contract_end")):
+                period_data["billing_period_months"] = 12
+            planned_start, planned_end = billing_window(period_data, direction, date.max)
             if planned_start is not None:
                 attrs.update(vm_billing_period_start=planned_start.isoformat(), vm_billing_period_end=planned_end.isoformat())
-            if current is None or start_date is None or start_date > cutoff or cutoff != today:
+            missing = []
+            from .payment_evidence import affects_scope
+            if (planned_start is not None and affects_scope(
+                    data.get("vm_unresolved_payments", []), contract.get("id"), {direction},
+                    planned_start, min(planned_end, today))):
+                attrs["billing_status"] = "unresolved_payment"
+                if current is not None and not unavailable:
+                    attrs["vm_current_reading"] = float(current)
+                return None, attrs
+            if direction in data.get("vm_assignment_scope_errors", []):
+                attrs["billing_status"] = "assignment_conflict"
+                return None, attrs
+            if direction in data.get("vm_contract_reset_unassigned", []):
+                missing.append("contract")
+            if planned_start is None:
+                missing.append("billing_start")
+            if data.get(f"scheduled_{direction}_baseline_missing"):
+                missing.append("tariff_boundary_reading")
+            if not data.get("vm_assignment_scopes", {}).get(direction) and not data.get("dated_contract_assignments", {}).get(direction):
+                if data.get(f"previous_{direction}_reading") is None:
+                    missing.append("opening_reading")
+                effective = contract or data
+                price_key = "purchase_price_net" if direction == "consumption" else "feed_in_price_net"
+                if not (effective.get("tariffs") or effective.get("prices")) and effective.get(price_key) in (None, ""):
+                    missing.append("energy_price" if direction == "consumption" else "feed_in_price")
+            if current is not None and not unavailable:
+                attrs["vm_current_reading"] = float(current)
+                if observed is None and data.get(f"{direction}_entity") and not is_manual_source(data.get(f"{direction}_entity")):
+                    attrs["vm_current_reading_source"] = "automatic"
+                if observed is not None:
+                    attrs["vm_current_reading_source"] = "manual"
+                    attrs["vm_current_reading_date"] = observed.date().isoformat()
+            if missing:
+                attrs.update(billing_status="missing_data", vm_missing_billing_fields=missing)
+                return None, attrs
+            if unavailable or current is None:
+                attrs["billing_status"] = "missing_source" if unavailable and not data.get(f"{direction}_entity") else "source_unavailable" if unavailable else "invalid_reading"
+                return None, attrs
+            attrs["vm_current_reading"] = float(current)
+            stale = observed is not None and observed.date() < today
+            if stale:
+                attrs["vm_observed_at"] = observed.isoformat()
+            # Acquisition timestamps describe measurement evidence, not the
+            # financial cutoff. Both source types use the same local clock.
+            as_of = now
+            start_date, cutoff = billing_window(period_data, direction, as_of.date())
+            if start_date is None or start_date > cutoff or cutoff != as_of.date():
+                attrs["billing_status"] = "period_inactive"
+                return None, attrs
+            if observed is not None and observed.date() < start_date:
+                attrs["billing_status"] = "manual_reading_outdated"
                 return None, attrs
             start_text = start_date.isoformat()
-            line = live_settlement_line(data, entry_id, direction, current, start_date, cutoff)
+            line = live_settlement_line(data, entry_id, direction, current, start_date, cutoff,
+                                        as_of=as_of if isinstance(original_today, datetime) else None)
             energy_delta = Decimal(line["energy_kwh"])
             energy_amount = Decimal(line["energy_amount"])
             base_gross = Decimal(line["base_amount"])
@@ -1791,14 +2658,19 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
                 and b.get("status", "assigned") == "assigned"
             ]
             advances = Decimal(line["advances"])
-            attrs["monthly_advances_due"] = float(advances)
+            attrs["monthly_advances_due"] = float(Decimal(line["advances_due"]))
             attrs["monthly_advances_paid"] = float(advances)
             attrs["monthly_advance_groups"] = line["advance_groups"]
+            attrs["vm_advances_with_plan"] = float(Decimal(line["advances_with_plan"]))
+            attrs["vm_advance_groups_with_plan"] = line["advance_groups_with_plan"]
+            attrs["vm_balance_with_plan"] = float(Decimal(line["balance_with_plan"]))
 
             credits = Decimal(line["credits"])
             additional_payments = Decimal(line["payments"])
             extra_charges = Decimal(line["charges"])
             corrections = Decimal(line["corrections"])
+            from .ledger import financial_display_totals
+            financial = financial_display_totals([line])
             final_balance = Decimal(line["balance"])
             relevant_bookings = [booking for booking in direction_bookings
                                  if start_text <= str(booking.get("date", ""))[:10] <= period_end]
@@ -1810,7 +2682,7 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
                 "vm_energy_amount": float(energy_amount),
                 "vm_base_amount": float(base_gross),
                 "vm_extra_charges": float(extra_charges),
-                "vm_total_costs": float(energy_amount + base_gross + extra_charges),
+                "vm_total_costs": float(financial["cost_total"]),
                 "vm_gross_tariff_ct_kwh": float(price),
                 "vm_money_rounding": "ROUND_HALF_UP_per_line_item",
                 "vm_credits": float(credits),
@@ -1820,15 +2692,30 @@ class VerbrauchsMonitorBalanceSensor(SensorEntity):
                 "vm_account_corrections": float(corrections),
                 "vm_monthly_advances_paid": float(advances),
                 "vm_balance_reconciled": True,
-                "billing_status": "ok",
+                "billing_status": "manual_snapshot" if stale else "ok",
+                "vm_display_balance": float(final_balance),
+                "vm_payments_total": float(financial["payment_total"]),
+                "vm_annual_base_gross": float(annual_directional_base(
+                    tariff_intervals(contract or data, (contract or data).get("tariffs", (contract or data).get("prices", [])),
+                                     start_date, cutoff)[-1][2], direction)),
+                "vm_baseline_reading": float(Decimal(line["intervals"][0]["opening"])),
                 "vm_current_reading": float(current),
                 "vm_additional_payment_count": sum(b.get("booking_type") == "payment" and Decimal(str(b.get("amount", 0))) != 0 for b in relevant_bookings),
                 "vm_correction_count": sum(b.get("booking_type") == "correction" and Decimal(str(b.get("amount", 0))) != 0 for b in relevant_bookings),
                 "vm_billing_start": start_text,
                 "vm_billing_cutoff": cutoff.isoformat(),
+                "vm_accounting_as_of": as_of.isoformat(),
             })
+            attrs.update(billing_display(planned_start, planned_end, as_of, energy_amount, base_gross))
+            # The measurement date remains visible for stale readings. The
+            # financial amount is the current cutoff based on that last reading.
             return float(final_balance), attrs
-        except (TypeError, ValueError, ArithmeticError):
+        except MissingBillingData as exc:
+            attrs.update(billing_status="missing_data", vm_missing_billing_fields=list(exc.fields))
+            return None, attrs
+        except (TypeError, ValueError, ArithmeticError, KeyError, IndexError) as exc:
+            attrs.update(billing_status="calculation_error", vm_balance_reconciled=False,
+                         vm_billing_error=f"{type(exc).__name__}: {exc}")
             return None, attrs
 
 
@@ -1847,7 +2734,10 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         self._entry_id = entry.entry_id
         self._data = _billing_direction_data(entry, direction)
         self._direction = direction
+        self._epoch_runtime = getattr(entry, "vm_epoch_runtime", {}).get(direction)
         self._metric = metric
+        if metric == "monthly_advance":
+            self._attr_suggested_display_precision = 0
         self._source = self._data.get(CONF_CONSUMPTION_ENTITY if direction == "consumption" else CONF_FEED_IN_ENTITY)
         self._environment_entities = [
             self._data.get(key) for key in (
@@ -1884,6 +2774,8 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         self._attr_extra_state_attributes = {
             **self._forecast_identity_attributes,
             "forecast_method": "linear_elapsed_period_average",
+            "forecast_status": "scheduled", "forecast_recommendation_available": False,
+            "forecast_recommendation_unavailable_reason": "scheduled",
         }
         self._attr_suggested_object_id = (f"verbrauchsmonitor_{slugify_meter_name(name)}_{'verbrauch' if direction == 'consumption' else 'einspeisung'}_jahresbilanz_prognose" if metric == "annual_balance" else f"verbrauchsmonitor_{slugify_meter_name(name)}_{'verbrauch' if direction == 'consumption' else 'einspeisung'}_monatsabschlag_prognose")
         self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}, "name": name, "manufacturer": "Muschelschubser26 & ChatGPT", "model": "VerbrauchsMonitor"}
@@ -1899,6 +2791,7 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         if hass is None:
             raise RuntimeError("Forecast sensor was added without a Home Assistant instance")
         await _async_migrate_entity_id(self, hass)
+        _bind_epoch_runtime(self)
         group = getattr(self, "_vm_forecast_group", None)
         if group is not None:
             self.async_on_remove(lambda: group.detach(self))
@@ -1911,6 +2804,7 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         hass = self.hass or getattr(self.platform, "hass", None)
         self._history = {}
         # Legacy synthetic reliability storage is intentionally no longer read.
+        # No synthetic starting score is stored; only proven evaluations are persisted.
         self._reliability_state = None
         from datetime import datetime, timezone
         self._reliability_started_at = datetime.now(timezone.utc)
@@ -1919,90 +2813,274 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         self._learning_backup_store = Store(hass, 1, f"{learning_key}_backup")
         self._forecast_result_store = Store(hass, 1, f"{DOMAIN}_{self._entry_id}_{self._direction}_forecast_result")
         self._last_forecast_snapshot = None
+        self._forecast_calibration_cache = None
+        self._period_forecasts = {}
         self._forecast_last_saved = None
         self._forecast_pending = set()
         self._forecast_task = None
+        self._forecast_dirty = False
+        self._forecast_recommendation = None
+        self._learning_last_cycle = None
+        from .forecast_schedule import schedule_for
+        self._forecast_scheduler = schedule_for(hass)
+        self.async_on_remove(self._forecast_scheduler.add(self))
         self._forecast_initializing = True
         self._learning_state = None
         self._forecast_removed = False
         self.async_on_remove(self._cancel_forecast_work)
         _schedule_sensor_restore(self, self._async_initialize_forecast,
-                                 f"{self._entry_id}/{self._direction}/forecast", priority=100)
+                                 self._forecast_job_label("Wiederherstellung"), priority=100,
+                                 identity=f"{self._entry_id}/{self._direction}/forecast")
 
     async def _async_initialize_forecast(self):
-        """Restore once per direction; subscribe and publish one common result."""
+        """Restore existing results without calculating history or learning."""
         hass = self.hass or getattr(self.platform, "hass", None)
-        timings = {}
+        started = monotonic()
         try:
-            started = monotonic()
             if self._source:
-                from datetime import timedelta
-                tracked_entities = list(dict.fromkeys([self._source, *self._environment_entities]))
-                self.async_on_remove(async_track_state_change_event(hass, tracked_entities, self._changed))
-                self.async_on_remove(async_track_time_interval(hass, self._periodic_refresh, timedelta(days=1)))
-                self.async_on_remove(async_track_time_interval(hass, self._periodic_hourly_learning, timedelta(hours=1)))
-                self.async_on_remove(async_track_time_interval(hass, self._periodic_season_refresh, timedelta(hours=1)))
+                if hasattr(getattr(hass, "bus", None), "async_listen"):
+                    self.async_on_remove(hass.bus.async_listen("verbrauchsmonitor_automatic_reading_changed", self._automatic_reading_changed))
+                    self.async_on_remove(hass.bus.async_listen("verbrauchsmonitor_manual_reading_changed", self._automatic_reading_changed))
+                await self._async_load_automatic_overrides()
                 await self._async_restore_forecast_result()
-                await self._async_ensure_learning_state()
-                timings["Lernspeicher"] = monotonic() - started
-                started = monotonic()
-                await self._async_refresh_history(publish=False)
-                timings["Recorder/History"] = monotonic() - started
-                timings.update(getattr(self, "_history_timings", {}))
-                started = monotonic()
-                await self._async_hourly_learning(publish=False)
-                timings["Lernzyklus"] = monotonic() - started
-            # No synthetic starting score is stored. One calculation feeds both outputs.
-            # State events during loading are already covered by its fresh input.
-            self._forecast_pending.discard("refresh")
-            started = monotonic()
-            await self._async_refresh_forecast_and_write()
-            timings["Prognose"] = monotonic() - started
-            timings.update(getattr(self, "_forecast_timings", {}))
+            self._publish_season(dt_util.now())
         finally:
             self._forecast_initializing = False
-        if self._forecast_pending:
-            self._request_forecast_work("refresh")
-        return timings
+        return {"Wiederherstellung": monotonic() - started}
+
+    def _forecast_job_label(self, phase):
+        return (f"{self._forecast_identity_attributes['meter_name']} / "
+                f"{'Verbrauch' if self._direction == 'consumption' else 'Einspeisung'} / {phase}")
+
+    @callback
+    def _automatic_reading_changed(self, event):
+        """Real persisted corrections invalidate the old forecast, not raw events."""
+        if event.data.get("meter_id") == str(self._entry_id) and event.data.get("direction") == self._direction:
+            self._request_forecast_work("history")
+
+    async def _async_load_automatic_overrides(self):
+        """Load persisted correction evidence off the event loop."""
+        from .automatic_readings import meter_mutations
+        self._automatic_overrides = await async_database_job(self.hass, meter_mutations, self.hass,
+            {**self._data, "id": self._entry_id}, self._direction)
+        if is_manual_source(self._source):
+            from .manual_source import read_journal
+            import hashlib
+            import json
+            journal = await async_database_job(self.hass, read_journal, self.hass,
+                {**self._data, "id": self._entry_id}, self._direction)
+            self._manual_forecast_digest = hashlib.sha256(
+                json.dumps(journal, sort_keys=True, default=str).encode()).hexdigest()
+        return self._automatic_overrides
 
     def _cancel_forecast_work(self):
-        """Cancel runtime work on removal; the startup queue cancels restoration."""
         self._forecast_removed = True
         self._forecast_pending.clear()
-        if self._forecast_task is not None:
-            self._forecast_task.cancel()
 
     def _request_forecast_work(self, kind):
-        """Coalesce callbacks into a single bounded, serialized runtime worker."""
-        if self._forecast_removed:
+        """Coalesce explicit corrections. Normal sample/weather changes are not jobs."""
+        if self._forecast_removed or kind not in ("history", "correction"):
             return
-        self._forecast_pending.add(kind)
-        if not self._forecast_initializing and self._forecast_task is None:
-            self._forecast_task = self.hass.async_create_background_task(
-                self._async_drain_forecast(), f"vm forecast {self._entry_id}/{self._direction}")
+        self._forecast_dirty = True
+        self._forecast_pending.add("history")
+        self._last_forecast_snapshot = None
+        self._forecast_recommendation = None
+        self._cached_native_value = None
+        self._invalidate_forecast_display()
 
-    async def _async_drain_forecast(self):
-        """Process each pending history/learning request once, then calculate once."""
+    def _invalidate_forecast_display(self):
+        """Remove invalid financial values instead of exposing an old result."""
+        self._cached_native_value = None
+        self._attr_extra_state_attributes = {
+            **self._forecast_identity_attributes, "forecast_status": "invalid_basis",
+            "forecast_stale": False, "forecast_recommendation_available": False,
+            "forecast_recommendation_unavailable_reason": "scheduled"}
+        self._publish_forecast()
+
+    def _scheduled_due(self, phase, now):
+        """Current valid results survive reboot; only due work is admitted."""
+        from .forecast_schedule import due, timestamp
+        if not self._source:
+            return False
+        snapshot = self._last_forecast_snapshot or {}
+        attrs = snapshot.get("attributes", {})
+        stamp = attrs.get("forecast_calculated_at")
+        forecast_due = self._forecast_dirty or not snapshot or due(stamp, now, 0, 5, catchup=True)
+        if phase == "forecast":
+            return forecast_due
+        if forecast_due or not snapshot or timestamp(stamp) is None:
+            return False
+        if phase == "learning":
+            if is_manual_source(self._source) or "learning_profile" not in snapshot:
+                return False
+            from datetime import timedelta
+            previous = timestamp(self._learning_last_cycle)
+            return previous is None or now.astimezone(previous.tzinfo) - previous >= timedelta(hours=1)
+        rec = self._forecast_recommendation or {}
+        return due(rec.get("calculated_at"), now, 0, 35)
+
+    def _has_unresolved_payments(self, now):
+        """A missing attribution must not produce a financial forecast."""
+        rows = self._data.get("vm_unresolved_payments", [])
+        if not rows:
+            return False
+        from .payment_evidence import affects_scope
+        from .pricing import billing_window
         try:
-            await asyncio.sleep(0)
-            while self._forecast_pending and not self._forecast_removed:
-                pending = set(self._forecast_pending)
-                self._forecast_pending.clear()
-                if "history" in pending:
+            start, end = billing_window(self._data, self._direction, now.date())
+            contract = self._data.get("vm_direction_contracts", {}).get(self._direction) or self._data
+            return start is not None and affects_scope(rows, contract.get("id"), {self._direction}, start, end)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return True
+
+    async def _async_scheduled_work(self, phase):
+        """Retain a successful result until the next complete commit."""
+        if self._has_unresolved_payments(dt_util.now()):
+            self._last_forecast_snapshot = None
+            self._forecast_recommendation = None
+            self._invalidate_forecast_display()
+            return False
+        from .forecast_schedule import advance_candidate, overlay_advance
+        from copy import deepcopy
+        if phase == "learning":
+            # The separate learning cycle changes only the durable model, never
+            # the already published daily financial snapshot.
+            snapshot = self._last_forecast_snapshot
+            if not snapshot or self._forecast_dirty:
+                return False
+            if not await self._async_ensure_learning_state():
+                return False
+            from .forecast_schedule import timestamp
+            from datetime import timedelta
+            previous = timestamp(self._learning_state.get("last_cycle"))
+            now = dt_util.now()
+            if previous is not None and now.astimezone(previous.tzinfo) - previous < timedelta(hours=1):
+                self._learning_last_cycle = previous.isoformat()
+                return True
+            attrs = dict(self._attr_extra_state_attributes)
+            self._history["monthly_daily_kwh"] = deepcopy(snapshot["learning_profile"])
+            try:
+                await self._async_hourly_learning(publish=False)
+                cycle = self._learning_state.get("last_cycle")
+                self._learning_last_cycle = cycle
+                return cycle is not None and cycle != (previous.isoformat() if previous else None)
+            finally:
+                if self._forecast_dirty:
+                    self._invalidate_forecast_display()
+                else:
+                    self._attr_extra_state_attributes = attrs
+        if phase == "advance":
+            snapshot = self._last_forecast_snapshot
+            if not snapshot or self._forecast_dirty:
+                return False
+            previous_attrs = dict(self._attr_extra_state_attributes)
+            previous_value = self._cached_native_value
+            previous_history = self._history
+            try:
+                await self._async_load_automatic_overrides()
+                history = snapshot.get("forecast_history")
+                if isinstance(history, dict):
+                    self._history = deepcopy(history)
+                else:
+                    # Older valid snapshots can be restored without migration.
+                    # Evaluate history once at the scheduled recommendation,
+                    # never on startup or by reusing an old numerical candidate.
                     await self._async_refresh_history(publish=False)
-                if "learning" in pending:
-                    await self._async_hourly_learning(publish=False)
-                # Updates received during data loading are covered by the new
-                # reading captured by this calculation; updates during the
-                # calculation remain queued for the next iteration.
-                self._forecast_pending.discard("refresh")
-                await self._async_refresh_forecast_and_write()
-        except asyncio.CancelledError:
+                await self._async_refresh_forecast_value()
+                if (self._forecast_removed or self._forecast_dirty
+                        or self._attr_extra_state_attributes.get("forecast_status") != "ok"):
+                    return False
+                recommendation = {"attributes": advance_candidate(self._attr_extra_state_attributes),
+                                  "calculated_at": dt_util.now().isoformat(),
+                                  "basis_at": self._attr_extra_state_attributes.get("forecast_reading_at")}
+                cached_history = deepcopy(self._history)
+            finally:
+                self._history = previous_history
+                if self._forecast_dirty:
+                    self._invalidate_forecast_display()
+                else:
+                    self._attr_extra_state_attributes = previous_attrs
+                    self._cached_native_value = previous_value
+            if not recommendation["attributes"]:
+                return False
+            updated = {**snapshot, "forecast_history": cached_history, "recommendation": recommendation,
+                       "attributes": overlay_advance(dict(snapshot["attributes"]), recommendation)}
+            await self._forecast_result_store.async_save(updated)
+            if self._forecast_removed or self._forecast_dirty:
+                return False
+            self._last_forecast_snapshot = updated
+            self._forecast_recommendation = recommendation
+            overlay_advance(self._attr_extra_state_attributes, recommendation)
+            self._cached_native_value = self._attr_extra_state_attributes.get(
+                "expected_year_end_balance_eur" if self._metric == "annual_balance" else "recommended_monthly_advance_eur")
+            self._publish_forecast()
+            return True
+
+        # Corrections arriving during evaluation trigger another queued job;
+        # never persist the obsolete result as a current, successful snapshot.
+        self._forecast_dirty = False
+        self._forecast_pending.clear()
+        previous = self._last_forecast_snapshot
+        previous_attrs = dict(self._attr_extra_state_attributes)
+        previous_value = self._cached_native_value
+        try:
+            await self._async_load_automatic_overrides()
+            await self._async_ensure_learning_state()
+            await self._async_refresh_history(publish=False)
+            await self._async_load_period_references()
+            await self._async_refresh_forecast_value()
+            if self._forecast_removed or self._forecast_dirty:
+                if self._forecast_dirty:
+                    self._invalidate_forecast_display()
+                return False
+            if self._attr_extra_state_attributes.get("forecast_status") != "ok":
+                if previous is not None:
+                    self._attr_extra_state_attributes = previous_attrs
+                    self._cached_native_value = previous_value
+                else:
+                    self._publish_forecast()
+                return False
+            self._attr_extra_state_attributes.update(
+                forecast_stale=False, forecast_calculated_at=dt_util.now().isoformat())
+            self._attr_extra_state_attributes.pop("forecast_error", None)
+            candidate = advance_candidate(self._attr_extra_state_attributes)
+            overlay_advance(self._attr_extra_state_attributes, self._forecast_recommendation)
+            period_forecasts = dict(getattr(self,"_period_forecasts",{}))
+            attrs = self._attr_extra_state_attributes
+            contract_id = (self._data.get("vm_direction_contracts",{}).get(self._direction) or {}).get("id")
+            if contract_id and attrs.get("period_start") and attrs.get("period_end") and attrs.get("annual_energy_kwh") is not None:
+                period_forecasts[attrs["period_start"]+"|"+attrs["period_end"]] = {
+                    "contract_id":str(contract_id),"annual_energy_kwh":attrs["annual_energy_kwh"],
+                    "calculated_at":attrs["forecast_calculated_at"]}
+            committed = {"fingerprint_version": 2, "period_forecasts":period_forecasts, "fingerprint": self._forecast_fingerprint(),
+                         "attributes": dict(self._attr_extra_state_attributes),
+                         "advance_candidate": candidate,
+                         "recommendation": self._forecast_recommendation,
+                         "learning_profile": deepcopy(self._history.get("monthly_daily_kwh", {})),
+                         "forecast_history": deepcopy(self._history),
+                         "calibration_cache": self._forecast_calibration_cache}
+            # Keep the last published value while the durable commit is pending.
+            self._attr_extra_state_attributes = previous_attrs
+            self._cached_native_value = previous_value
+            await self._forecast_result_store.async_save(committed)
+            if self._forecast_dirty or self._forecast_removed:
+                if self._forecast_dirty:
+                    self._invalidate_forecast_display()
+                return False
+            self._last_forecast_snapshot = committed
+            self._period_forecasts = period_forecasts
+            self._attr_extra_state_attributes = committed["attributes"].copy()
+            self._cached_native_value = self._attr_extra_state_attributes.get(
+                "expected_year_end_balance_eur" if self._metric == "annual_balance" else "recommended_monthly_advance_eur")
+            self._publish_forecast()
+            return True
+        except BaseException:
+            if self._forecast_dirty and not self._forecast_removed:
+                self._invalidate_forecast_display()
+            if not self._forecast_dirty and previous is not None and not self._forecast_removed:
+                self._attr_extra_state_attributes = previous_attrs
+                self._cached_native_value = previous_value
             raise
-        except Exception:
-            _LOGGER.exception("VerbrauchsMonitor: Prognoseaktualisierung fehlgeschlagen (%s/%s)", self._entry_id, self._direction)
-        finally:
-            self._forecast_task = None
 
     def _publish_forecast(self):
         """Publish the owner's complete result and update the second entity."""
@@ -2013,7 +3091,21 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         if group is not None:
             group.publish(self)
 
-    def _forecast_fingerprint(self):
+    def _publish_season(self, now):
+        """Update only the display metadata; no learning, storage or forecasts."""
+        from .seasons import current_ha_season
+        try:
+            season=current_ha_season(self.hass,now)
+        except (ValueError,AttributeError,TypeError):
+            return
+        attrs=self._attr_extra_state_attributes
+        if attrs.get("forecast_current_season")==season:
+            return
+        attrs["forecast_current_season"]=season
+        attrs["forecast_season_source"]="home_assistant_location_astronomical"
+        self._publish_forecast()
+
+    def _forecast_fingerprint(self, *, legacy=False):
         """Reject restored forecasts after any relevant financial/source change."""
         import hashlib
         import json
@@ -2021,38 +3113,104 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                 "billing_period_start", "billing_period_end", "billing_end", "billing_period_months",
                 "contract_start", "contract_end", "consumption_baseline_period_start", "feed_in_baseline_period_start",
                 "previous_consumption_reading", "previous_feed_in_reading", "meter_changes",
-                "bookings", "monthly_advances", "advance_rates", "vm_advance_owners", "vm_base_charge_owner",
+                "physical_registers", "source_transition_events", "bookings", "monthly_advances", "advance_rates", "vm_advance_owners", "vm_base_charge_owner",
+                "vm_contract_advance_schedules", "dated_contract_assignments", "vm_physical_meter_periods",
+                "vm_assignment_scopes", "vm_assignment_scope_errors",
                 "vat_rate", "purchase_price_net", "feed_in_price_net", "base_price_net", "monthly_advance", "feed_in_monthly_advance",
-                "vm_contract_reset_unassigned", "scheduled_consumption_baseline_missing")
+                "vm_contract_reset_unassigned", "scheduled_consumption_baseline_missing", "scheduled_feed_in_baseline_missing")
         payload = {key: self._data.get(key) for key in keys}
+        if not legacy:
+            direction = self._direction
+            other = "feed_in" if direction == "consumption" else "consumption"
+            for key in (f"{other}_entity", f"{other}_baseline_period_start",
+                        f"previous_{other}_reading", f"scheduled_{other}_baseline_missing"):
+                payload.pop(key, None)
+            for key in ("vm_direction_contracts", "physical_registers", "vm_advance_owners",
+                        "vm_contract_advance_schedules", "dated_contract_assignments",
+                        "vm_assignment_scopes"):
+                value = payload.get(key)
+                if isinstance(value, dict):
+                    payload[key] = value.get(direction)
+            for key in ("vm_contract_reset_unassigned", "vm_assignment_scope_errors"):
+                if isinstance(payload.get(key), list):
+                    payload[key] = direction in payload[key]
+            for key in ("bookings", "monthly_advances", "advance_rates",
+                        "source_transition_events", "vm_physical_meter_periods"):
+                if isinstance(payload.get(key), list):
+                    # An undirected historical record may still be relevant.
+                    payload[key] = [row for row in payload[key] if not isinstance(row, dict)
+                                    or row.get("direction") in (None, "", direction)]
+            if direction == "consumption":
+                payload.pop("feed_in_price_net", None)
+                payload.pop("feed_in_monthly_advance", None)
+            else:
+                for key in ("purchase_price_net","base_price_net","monthly_advance","vm_base_charge_owner"):
+                    payload.pop(key, None)
+            for key in ("billing_start", "tariff_history", "base_price_period", "monthly_advance_includes_vat",
+                        "meter_number", "installed_at", f"{direction}_source_associated_at"):
+                payload[key] = self._data.get(key)
+            if direction == "feed_in":
+                payload["orientations"] = _feed_in_orientations(self._data)
+        # Do not restore a legacy forecast that exposes a payment gap as the
+        # recommended total advance. All other restore semantics stay intact.
+        payload["advance_recommendation_version"] = 7
+        payload["seasonal_model_version"] = 3
+        overrides=getattr(self,"_automatic_overrides",{})
+        if overrides:
+            payload["automatic_reading_overrides"]=[(at,entity,value) for (at,entity),value in sorted(overrides.items())]
+        if not legacy and is_manual_source(self._source):
+            payload["manual_journal_digest"] = getattr(self, "_manual_forecast_digest", None)
         return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
     def _apply_stale_forecast(self, snapshot):
         """Publish a clearly labelled, period-valid previous result."""
+        if is_manual_source(self._source) and not getattr(self, "_manual_forecast_digest", None):
+            return False
         from datetime import date
         from .pricing import billing_window
         from math import isfinite
-        if not isinstance(snapshot, dict) or snapshot.get("fingerprint") != self._forecast_fingerprint():
+        if not isinstance(snapshot, dict) or self._has_unresolved_payments(dt_util.now()):
+            return False
+        version = snapshot.get("fingerprint_version", 1)
+        if version not in (1, 2) or (version == 1 and is_manual_source(self._source)):
+            return False
+        if snapshot.get("fingerprint") != self._forecast_fingerprint(legacy=version == 1):
             return False
         attrs = snapshot.get("attributes")
         if not isinstance(attrs, dict) or attrs.get("forecast_status") != "ok":
             return False
-        if self._direction in self._data.get("vm_contract_reset_unassigned", []) or (self._direction == "consumption" and self._data.get("scheduled_consumption_baseline_missing")):
+        if self._direction in self._data.get("vm_contract_reset_unassigned", []) or self._data.get(f"scheduled_{self._direction}_baseline_missing"):
             return False
         try:
+            from .settlement import pending_live_period
+            if pending_live_period(self._data, self._direction, dt_util.now().date()):
+                return False
             start, end = billing_window(self._data, self._direction, date.max)
             if not start or not start <= dt_util.now().date() <= end or attrs.get("period_end") != end.isoformat():
                 return False
-            metric = "expected_year_end_balance_eur" if self._metric == "annual_balance" else "recommended_monthly_advance_eur"
-            value = float(attrs[metric])
+            value = float(attrs["expected_year_end_balance_eur"])
             if not isfinite(value):
+                return False
+            from .forecast_schedule import timestamp, advance_candidate, overlay_advance, MAX_AGE
+            calculated = timestamp(attrs.get("forecast_calculated_at"))
+            if calculated is None or calculated > dt_util.now().astimezone(calculated.tzinfo):
+                return False
+            if "recommendation" not in snapshot:
+                snapshot["advance_candidate"] = advance_candidate(attrs)
+                snapshot["recommendation"] = {"attributes": advance_candidate(attrs),
+                    "calculated_at": attrs.get("forecast_calculated_at"), "basis_at": attrs.get("forecast_calculated_at")}
+            self._forecast_recommendation = snapshot.get("recommendation")
+            attrs = overlay_advance(dict(attrs), self._forecast_recommendation)
+            stale = dt_util.now().astimezone(calculated.tzinfo) - calculated > MAX_AGE
+            value = attrs.get("expected_year_end_balance_eur" if self._metric == "annual_balance" else "recommended_monthly_advance_eur")
+            if value is not None and not isfinite(float(value)):
                 return False
         except (ValueError, KeyError, TypeError, OverflowError):
             return False
         # Stored forecasts may predate routing metadata or a meter rename.
         # Current configuration, never the saved snapshot, owns identity.
         self._attr_extra_state_attributes.update({**attrs, **self._forecast_identity_attributes,
-                                                  "forecast_status": "stale", "forecast_stale": True})
+                                                  "forecast_status": "stale" if stale else "ok", "forecast_stale": stale})
         self._cached_native_value = value
         return True
 
@@ -2060,11 +3218,44 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         """Recover the last result before expensive Recorder/history work."""
         try:
             snapshot = await self._forecast_result_store.async_load()
-            if self._apply_stale_forecast(snapshot):
+            if isinstance(snapshot, dict):
+                self._forecast_calibration_cache = snapshot.get("calibration_cache")
+                saved_periods = snapshot.get("period_forecasts")
+                if isinstance(saved_periods,dict):
+                    self._period_forecasts = saved_periods
+            if not self._forecast_dirty and self._apply_stale_forecast(snapshot):
                 self._last_forecast_snapshot = snapshot
+                try:
+                    self._attr_extra_state_attributes["forecast_current_season"]=self._configured_season()
+                except (ValueError,AttributeError,TypeError):
+                    pass
                 self._publish_forecast()
         except Exception:
             _LOGGER.warning("VerbrauchsMonitor: Gespeicherte Prognose konnte nicht geladen werden (%s/%s)", self._entry_id, self._direction, exc_info=True)
+
+    async def _async_load_period_references(self):
+        """Read completed reports only in scheduled model work, never at boot."""
+        contract = (self._data.get("vm_direction_contracts",{}).get(self._direction) or {})
+        if not contract.get("id"):
+            return
+        from .pricing import billing_window
+        from datetime import date
+        from .database import load_data
+        from .forecast_reference import references
+        from functools import partial
+        try:
+            start,end=billing_window(self._data,self._direction,date.max)
+            if start is None or end is None:
+                return
+            ledger=await async_database_job(self.hass,load_data,self.hass)
+            self._history["period_references"]=await self.hass.async_add_executor_job(partial(
+                references,ledger.get("settlements",[]),getattr(self,"_period_forecasts",{}),
+                meter_id=self._entry_id,direction=self._direction,contract_id=contract["id"],
+                current_start=start,current_end=end))
+        except (ValueError,KeyError,TypeError,ArithmeticError,OSError,AttributeError):
+            # Old installs can have no complete, comparable archive; the
+            # established meter/history model remains fully usable.
+            self._history.pop("period_references",None)
 
     async def _async_ensure_learning_state(self):
         """Recover transient load failures without overwriting existing history."""
@@ -2119,36 +3310,67 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         Recorder history is deliberately not reloaded for every source update;
         its bounded daily refresh avoids repeated two-year history queries.
         """
-        self._request_forecast_work("refresh")
+        # Routine source events do not invalidate the current daily forecast.
+        return
 
     async def _async_hourly_learning(self, *, publish=True):
-        """Persist immutable hourly predictions and compare them with Recorder actuals.
+        """Persist immutable hourly predictions and compare with proven local actuals.
 
         This runs once per logical meter/direction (the active forecast owner),
         keeping consumption and feed-in learning histories completely separate.
         """
-        if not self._source or not getattr(self, "_learning_store", None):
+        self._learning_timings = {}
+        if is_manual_source(self._source) or not self._source or not getattr(self, "_learning_store", None):
             return
         if not await self._async_ensure_learning_state():
             return
         try:
             from datetime import timedelta
-            from homeassistant.components.recorder import statistics
-            from homeassistant.util import dt as dt_util
             now = dt_util.now()
             utc_now = dt_util.utcnow()
             start = utc_now - timedelta(days=4)
-            from homeassistant.components.recorder import get_instance
-            recorder = get_instance(self.hass)
-            rows = await recorder.async_add_executor_job(
-                _energy_statistics, statistics.statistics_during_period, self.hass, start, utc_now,
-                {self._source}, "hour", {"energy": "kWh"}, {"sum", "state"}
-            )
+            if self._data.get("meter_changes") or self._data.get("source_transition_events"):
+                from .automatic_readings import installation_start
+                association = installation_start(self._data, self._direction, now)
+                if association is None:
+                    return
+                # Recorder hourly buckets must lie entirely inside the current
+                # source association. Do not compare a partially observed hour.
+                hour = association.replace(minute=0, second=0, microsecond=0)
+                start = max(start, hour if hour == association else hour + timedelta(hours=1))
+                if start >= utc_now:
+                    return
+            from .local_forecast_history import local_history, hourly_rows
+            from .backup_gate import async_database_job
+            from .startup import timed_call
+            started = monotonic()
+            (local, present), executed = await async_database_job(self.hass, timed_call, local_history, self.hass,
+                {**self._data, "id": self._entry_id}, self._direction, start, utc_now)
+            self._learning_timings["Lokale Stundenhistorie"] = executed
+            self._learning_timings["Stundenhistorie Wartezeit"] = max(0, monotonic() - started - executed)
+            started = monotonic()
+            actuals = await self.hass.async_add_executor_job(hourly_rows, local)
+            self._learning_timings["Stundenintervalle inkl. Wartezeit"] = monotonic() - started
+            if not present and not getattr(self, "_automatic_overrides", {}):
+                # Legacy installations may have only Recorder history. A missing
+                # Recorder must not stop prediction creation or local learning.
+                started = monotonic()
+                try:
+                    from homeassistant.components.recorder import get_instance, statistics
+                    recorder = get_instance(self.hass)
+                    rows = await recorder.async_add_executor_job(
+                        _energy_statistics, statistics.statistics_during_period, self.hass, start, utc_now,
+                        {self._source}, "hour", {"energy": "kWh"}, {"sum", "state"})
+                    actuals = rows.get(self._source, [])
+                except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                    pass
+                finally:
+                    self._learning_timings["Recorder-Stundenhistorie inkl. Wartezeit"] = monotonic() - started
             # Use this meter/direction's recent measured daily profile as scale.
             # The generic solar/household prior only distributes that energy by hour.
             daily_rates = list((self._history.get("monthly_daily_kwh") or {}).values())
             daily_energy = (sum(float(x) for x in daily_rates) / len(daily_rates)) if daily_rates else 0.0
-            state = self.hass.states.get(self._source)
+            state = measurement_state(self.hass,self._source)
             if state and state.state not in ("unknown", "unavailable") and daily_energy <= 0:
                 try:
                     # First-install scale: use elapsed billing-period energy only.
@@ -2169,16 +3391,22 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                         daily_energy = max(0.0, float(observed_energy) / days)
                 except (TypeError, ValueError):
                     daily_energy = 0.0
-            from .forecast_runtime import calculate_learning_update
-            self._learning_state, measured = await self.hass.async_add_executor_job(
-                calculate_learning_update, rows.get(self._source, []), self._learning_state,
+            from .forecast_runtime import calculate_learning_update, forecast_location
+            latitude, longitude, _ = forecast_location(self.hass.config)
+            started = monotonic()
+            (self._learning_state, measured), executed = await self.hass.async_add_executor_job(
+                timed_call, calculate_learning_update, actuals, self._learning_state,
                 self._entry_id, self._direction, now, utc_now, daily_energy,
-                self.hass.config.latitude, self.hass.config.longitude, _feed_in_orientations(self._data),
+                latitude, longitude, _feed_in_orientations(self._data),
             )
+            self._learning_timings["Lernmodell"] = executed
+            self._learning_timings["Lernmodell Executorwartezeit"] = max(0, monotonic() - started - executed)
+            started = monotonic()
             await self._learning_store.async_save(self._learning_state)
             # Keep a second persistent copy; both stores use Home Assistant's
             # atomic SQLite runtime-state writes and remain independent of integration updates.
             await self._learning_backup_store.async_save(self._learning_state)
+            self._learning_timings["Lernspeicherung"] = monotonic() - started
             self._attr_extra_state_attributes.update({
                 "forecast_hourly_evaluation_count": measured["count"],
                 "forecast_hourly_mae": measured["mae"],
@@ -2200,23 +3428,111 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
             _LOGGER.exception("VerbrauchsMonitor: Stündlicher Prognose-Lernzyklus fehlgeschlagen (%s, %s)", self._entry_id, self._direction)
 
     async def _async_refresh_history(self, *, publish=True):
-        """Load this meter/direction history daily through Recorder, off the event loop."""
+        """Prefer the own observation archive; optional legacy history is fallback."""
+        from datetime import timedelta
+        self._history_timings = {}
+        if self._source and (not is_manual_source(self._source)
+                or self._data.get("source_transition_events") or self._data.get("physical_registers")
+                or self._data.get("meter_changes")):
+            from .local_forecast_history import local_history
+            from .backup_gate import async_database_job
+            from .forecast import evaluate_history
+            from .startup import timed_call
+            from functools import partial
+            now = dt_util.now()
+            try:
+                started = monotonic()
+                (segments, present), executed = await async_database_job(self.hass, timed_call, local_history, self.hass,
+                    {**self._data, "id": self._entry_id}, self._direction, now-timedelta(days=366*2+7), now)
+                self._history_timings["Lokale Historienabfrage und Prüfung"] = executed
+                self._history_timings["Lokale Historie Wartezeit"] = max(0, monotonic() - started - executed)
+                if present:
+                    started = monotonic()
+                    self._history, executed = await self.hass.async_add_executor_job(timed_call, partial(
+                        evaluate_history, None, segments=segments, today=now.date(),
+                        local_timezone=now.tzinfo, as_of=now))
+                    self._history_timings["Historienauswertung"] = executed
+                    self._history_timings["Historienauswertung Executorwartezeit"] = max(0, monotonic() - started - executed)
+                    self._history["history_source"] = "local_observation_archive"
+                    await self._async_calibrate_forecast_models()
+                    if publish:
+                        await self._async_refresh_forecast_and_write()
+                    return
+            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, ArithmeticError):
+                # A local data conflict is not permission to choose other data.
+                _LOGGER.exception("VerbrauchsMonitor: Lokale Prognosehistorie nicht lesbar")
+                self._history = {}
+                if publish:
+                    await self._async_refresh_forecast_and_write()
+                return
+        if (self._data.get("source_transition_events") or self._data.get("physical_registers")
+                or self._data.get("meter_changes")):
+            # Proven associations only: a newly selected sensor may have
+            # measured a different counter before its installation.
+            from .automatic_readings import physical_forecast_segments
+            from .forecast import evaluate_history
+            from functools import partial
+            now = dt_util.now()
+            try:
+                started = monotonic()
+                segments = await physical_forecast_segments(self.hass,{**self._data,"id":self._entry_id},self._direction,now,statistics_query=_energy_statistics)
+                self._history_timings["Quellenwechsel-Historie inkl. Wartezeit"] = monotonic() - started
+                started = monotonic()
+                self._history = await self.hass.async_add_executor_job(partial(evaluate_history,None,segments=segments,today=now.date(),max_interval_days=35,local_timezone=now.tzinfo,as_of=now))
+                self._history_timings["Historienauswertung inkl. Wartezeit"] = monotonic() - started
+                self._history["history_source"]="acquisition_journal_and_recorder"
+                await self._async_calibrate_forecast_models()
+            except Exception:
+                _LOGGER.exception("VerbrauchsMonitor: Quellenwechsel-Prognosehistorie nicht lesbar (%s/%s)",self._entry_id,self._direction)
+                self._history={}
+            if publish:
+                await self._async_refresh_forecast_and_write()
+            return
+        if is_manual_source(self._source):
+            # Read effective observations, never Recorder publication timestamps
+            # or interpolated readings. Corrections/deletions trigger this path.
+            from .manual_source import forecast_samples
+            from .backup_gate import async_database_job
+            from .forecast import evaluate_history
+            from functools import partial
+            now = dt_util.now()
+            try:
+                started = monotonic()
+                samples = await async_database_job(self.hass, forecast_samples, self.hass,
+                    {**self._data, "id": self._entry_id}, self._direction, now)
+                self._history_timings["Manuelle Historie inkl. Wartezeit"] = monotonic() - started
+                started = monotonic()
+                self._history = await self.hass.async_add_executor_job(partial(
+                    evaluate_history, samples, today=now.date(), max_interval_days=35,
+                    local_timezone=now.tzinfo, as_of=now))
+                self._history_timings["Historienauswertung inkl. Wartezeit"] = monotonic() - started
+                self._history["history_source"] = "manual_journal"
+                await self._async_calibrate_forecast_models()
+            except Exception:
+                _LOGGER.exception("VerbrauchsMonitor: Manuelle Prognosehistorie nicht lesbar (%s/%s)", self._entry_id, self._direction)
+                self._history = {}
+            if publish:
+                await self._async_refresh_forecast_and_write()
+            return
+
         if not self._source:
             return
         try:
             from datetime import timedelta
             from homeassistant.components.recorder import history
-            from homeassistant.util import dt as dt_util
+            from .automatic_readings import apply_state_overrides
+            overrides = await self._async_load_automatic_overrides()
             end = dt_util.utcnow()
             start = end - timedelta(days=366 * 2 + 7)
             samples = []
             recorder_started = monotonic()
-            self._history_timings = {}
             # Long-term statistics survive the normal detailed-history purge.
             # They are available for cumulative sensors with a supported
             # state_class (total/total_increasing); unsupported entities fall
             # back to the detailed Recorder history below.
             try:
+                if overrides:
+                    raise ValueError("Local corrections require raw history")
                 from homeassistant.components.recorder import statistics
                 from homeassistant.components.recorder import get_instance
                 recorder = get_instance(self.hass)
@@ -2239,20 +3555,21 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                     history.get_significant_states, self.hass, start, end, [self._source],
                     None, True, False, False, False, False
                 )
-                for item in states.get(self._source, []):
-                    timestamp = getattr(item, "last_updated", None) or getattr(item, "last_changed", None)
-                    value = reading_from_state(item)
-                    if timestamp is not None and value is not None:
+                for timestamp,value in apply_state_overrides(overrides,states.get(self._source, []),self._source,start=start,end=end):
+                    if timestamp is not None:
                         samples.append((timestamp, value))
             from .forecast import evaluate_history
             from functools import partial
             from .startup import timed_call
             self._history_timings["Recorder-Abfrage inkl. Wartezeit"] = monotonic() - recorder_started
             evaluation_started = monotonic()
+            now = dt_util.now()
             self._history, executed = await self.hass.async_add_executor_job(
-                timed_call, partial(evaluate_history, samples, today=dt_util.now().date()))
+                timed_call, partial(evaluate_history, samples, today=now.date(), local_timezone=now.tzinfo, as_of=now))
+            self._history["history_source"] = "recorder"
             self._history_timings["Historienauswertung"] = executed
             self._history_timings["Historienauswertung Executorwartezeit"] = max(0, monotonic() - evaluation_started - executed)
+            await self._async_calibrate_forecast_models()
             history_months = int(self._history.get("history_months", 0) or 0)
             if history_months >= 24 and int(self._history.get("two_cycle_months", 0) or 0) >= 10 and self._history.get("usable"):
                 reliability_method = "seasonal_24m"
@@ -2265,11 +3582,13 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
             self._attr_extra_state_attributes["forecast_season_source"] = "local_astronomical_calculation"
             from .forecast_model import solar_position, daylight_hours
             now_local = dt_util.now()
-            solar = solar_position(now_local, self.hass.config.latitude, self.hass.config.longitude)
+            from .forecast_runtime import forecast_location
+            latitude, longitude, _ = forecast_location(self.hass.config)
+            solar = solar_position(now_local, latitude, longitude)
             self._attr_extra_state_attributes.update({
                 "forecast_solar_elevation_deg": round(solar["elevation_deg"], 2),
                 "forecast_solar_azimuth_deg": round(solar["azimuth_deg"], 2),
-                "forecast_daylight_hours": round(daylight_hours(now_local.date(), self.hass.config.latitude), 2),
+                "forecast_daylight_hours": round(daylight_hours(now_local.date(), latitude), 2),
                 "forecast_solar_phase": "daylight" if solar["daylight"] else "twilight" if solar["twilight"] else "dark",
             })
         except (ImportError, AttributeError, TypeError, ValueError):
@@ -2281,14 +3600,40 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         if publish:
             await self._async_refresh_forecast_and_write()
 
+    async def _async_calibrate_forecast_models(self):
+        """Reuse replay results only for identical, freshly verified model inputs."""
+        from .forecast import cached_model_calibration
+        from .startup import timed_call
+        from functools import partial
+        from .forecast_runtime import forecast_location
+        latitude, longitude, _ = forecast_location(self.hass.config)
+        started = monotonic()
+        (validation, cache, reused), executed = await self.hass.async_add_executor_job(timed_call, partial(
+            cached_model_calibration, self._history,
+            cache=getattr(self, "_forecast_calibration_cache", None), direction=self._direction,
+            latitude=latitude, longitude=longitude,
+            local_timezone=dt_util.now().tzinfo, orientations=_feed_in_orientations(self._data),
+            hemisphere="south" if latitude is not None and float(latitude) < 0 else "north"))
+        self._history["model_validation"] = validation
+        self._forecast_calibration_cache = cache
+        self._history_timings["Modellkalibrierung (Cache)" if reused else "Modellkalibrierung"] = executed
+        self._history_timings["Modellkalibrierung Executorwartezeit"] = max(0, monotonic() - started - executed)
+
     def _configured_season(self):
         """Resolve the current astronomical season from HA's global location."""
-        from homeassistant.util import dt as dt_util
         from .seasons import current_ha_season
         return current_ha_season(self.hass, dt_util.now())
 
     def _booked_advances(self, period_start, as_of):
-        """Return automatically effective advances using the report engine."""
+        """Return effective due advances including explicit monthly replacements."""
+        return self._advance_total(period_start, as_of, recorded_only=False)
+
+    def _planned_elapsed_advances(self, period_start, as_of):
+        """Compatibility calculation; effective advances use the same cutoff."""
+        return self._advance_total(period_start, as_of, recorded_only=False)
+
+    def _advance_total(self, period_start, as_of, *, recorded_only):
+        """Resolve the requested advance total using the common report engine."""
         from .settlement_report import effective_advance_groups
         from datetime import date
         bookings = [
@@ -2300,17 +3645,25 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
             as_of = min(as_of, date.fromisoformat(str(end)[:10]))
         contract = self._data.get("vm_direction_contracts", {}).get(self._direction) or self._data
         bookings = [b for b in bookings if not b.get("contract_id") or not contract.get("id") or str(b["contract_id"]) == str(contract["id"])]
+        schedule = self._data.get("vm_contract_advance_schedules", {}).get(self._direction, {})
+        scope = self._data.get("vm_assignment_scopes", {}).get(self._direction, {})
+        temporal = scope.get("snapshot", {}).get("temporal_advance_scopes_snapshot", [])
         groups = effective_advance_groups({"contract_snapshot": contract,
-            "monthly_advances_snapshot": self._data.get("monthly_advances", []),
-            "advance_rates_snapshot": self._data.get("advance_rates", [])},
+            "temporal_advance_scopes_snapshot": temporal,
+            "monthly_advances_snapshot": schedule.get("monthly_advances", self._data.get("monthly_advances", [])),
+            "advance_rates_snapshot": schedule.get("advance_rates", self._data.get("advance_rates", [])),
+            "advance_meter_ids": {self._direction: schedule.get("meter_ids", [self._entry_id])},
+            "advance_bookings_snapshot": schedule.get("bookings", bookings)},
             self._entry_id, self._direction, period_start, as_of, bookings,
-            automatic=self._data.get("vm_advance_owners", {}).get(self._direction, True))
+            automatic=self._data.get("vm_advance_owners", {}).get(self._direction, True),
+            recorded_only=recorded_only, replace_contract_default=not recorded_only)
         return sum((Decimal(str(g["total"])) for g in groups), Decimal(0))
 
     @property
     def native_value(self):
         """Return the last asynchronously calculated value without blocking HA."""
-        return self._cached_native_value
+        runtime = getattr(self, "_epoch_runtime", None)
+        return None if runtime and runtime.special else self._cached_native_value
 
     async def _async_refresh_forecast_and_write(self):
         """Refresh the cached forecast and publish its new state."""
@@ -2321,8 +3674,9 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
             self._attr_extra_state_attributes.update(forecast_stale=False, forecast_calculated_at=dt_util.now().isoformat())
             self._attr_extra_state_attributes.pop("forecast_error", None)
             if getattr(self, "_forecast_result_store", None) is not None:
-                self._last_forecast_snapshot = {"fingerprint": self._forecast_fingerprint(),
-                    "attributes": dict(self._attr_extra_state_attributes)}
+                self._last_forecast_snapshot = {"fingerprint_version": 2, "fingerprint": self._forecast_fingerprint(),
+                    "attributes": dict(self._attr_extra_state_attributes),
+                    "calibration_cache": getattr(self, "_forecast_calibration_cache", None)}
         elif not (status in ("source_unavailable", "calculation_error") and snapshot and self._apply_stale_forecast(snapshot)):
             self._attr_extra_state_attributes["forecast_stale"] = False
         self._publish_forecast()
@@ -2359,14 +3713,39 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
         state writes. Recorder-independent forecast projection can be expensive,
         so all pure forecast-model work is delegated to the executor.
         """
+        if self._has_unresolved_payments(dt_util.now()):
+            self._last_forecast_snapshot = None
+            self._forecast_recommendation = None
+            self._invalidate_forecast_display()
+            return
+        runtime = getattr(self, "_epoch_runtime", None)
+        if runtime is not None:
+            runtime.observe(measurement_state(self.hass,self._source))
+            if runtime.special:
+                self._cached_native_value = None
+                self._attr_extra_state_attributes["forecast_status"] = "register_epoch_unavailable"
+                self._set_reliability_progress(100, complete=True)
+                return
         if self._direction in self._data.get("vm_contract_reset_unassigned", []):
             self._cached_native_value = None
             self._attr_extra_state_attributes["forecast_status"] = "missing_contract"
             self._set_reliability_progress(100, complete=True)
             return
-        if self._direction == "consumption" and self._data.get("scheduled_consumption_baseline_missing"):
+        if self._data.get(f"scheduled_{self._direction}_baseline_missing"):
             self._cached_native_value = None
             self._attr_extra_state_attributes["forecast_status"] = "missing_scheduled_tariff_baseline"
+            self._set_reliability_progress(100, complete=True)
+            return
+        from .settlement import pending_live_period
+        try:
+            pending_period = pending_live_period(self._data, self._direction, dt_util.now().date())
+        except (ValueError, TypeError, KeyError, OverflowError):
+            pending_period = None  # ordinary calculation handles invalid contract data
+        if pending_period:
+            self._cached_native_value = None
+            self._attr_extra_state_attributes.update(forecast_status="settlement_pending",
+                                                     period_start=pending_period[0].isoformat(),
+                                                     period_end=pending_period[1].isoformat())
             self._set_reliability_progress(100, complete=True)
             return
         if not self._source:
@@ -2378,12 +3757,21 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
             # Progress is monotonic for the lifetime of this sensor. A queued
             # entity update may keep the spinner active, but never resets it.
             self._set_reliability_progress(5)
-            state = self.hass.states.get(self._source)
+            state = measurement_state(self.hass,self._source)
             if state is None or state.state in ("unknown", "unavailable"):
                 self._cached_native_value = None
                 self._attr_extra_state_attributes["forecast_status"] = "source_unavailable"
                 self._set_reliability_progress(100, complete=True)
                 return
+            stamp = None
+            if is_manual_source(self._source):
+                stamp=observation_time(state)
+                now=dt_util.now()
+                if stamp is None or stamp > now:
+                    self._cached_native_value=None
+                    self._attr_extra_state_attributes["forecast_status"]="source_unavailable"
+                    self._set_reliability_progress(100,complete=True)
+                    return
             start = (self._data.get("billing_period_start") or self._data.get("billing_start")
                      or self._data.get(CONF_CONTRACT_START))
             if not start:
@@ -2395,7 +3783,6 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
             try:
                 from datetime import date as _date, datetime, timedelta
                 from decimal import Decimal as _Decimal
-                from homeassistant.util import dt as dt_util
                 from .forecast import calculate_forecast
                 from .forecast_model import (
                     reliability_from_hourly_evaluations, resolve_forecast_reliability,
@@ -2478,33 +3865,46 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                 # separately using the same account sign convention as balance.
                 accrued_extra_charges = booking_extra_charges
                 local_timezone = dt_util.get_time_zone(self.hass.config.time_zone) or now_local.tzinfo
-                latitude = self.hass.config.latitude
-                longitude = self.hass.config.longitude
+                from .forecast_runtime import forecast_location
+                latitude, longitude, location_known = forecast_location(self.hass.config)
                 from .measurement_validation import calculate_meter_exchange_delta
                 forecast_baseline = self._data.get(
                     "previous_consumption_reading" if self._direction == "consumption"
                     else "previous_feed_in_reading", 0)
                 from .meter_readings import current_reading
                 observed = current_reading(state)
+                observed_at = stamp or observation_time(state)
+                self._attr_extra_state_attributes["forecast_reading_at"] = observed_at.isoformat() if observed_at else now_local.isoformat()
                 actual_line = None
                 remaining_base = None
+                remaining_gross_price = None
+                remaining_tariffs = None
                 if self._data.get("vm_direction_contracts", {}).get(self._direction):
-                    from .pricing import billing_window, tariff_intervals, calendar_base_charge
+                    from .pricing import billing_window, tariff_intervals, calendar_base_charge, forecast_tariffs, projected_gross_energy_price, gross_decimal_from_net, remaining_base_charge
                     from .settlement_report import live_settlement_line, effective_advance_groups
                     contract = self._data["vm_direction_contracts"][self._direction]
+                    scoped = self._data.get("vm_assignment_scopes", {}).get(self._direction)
+                    if scoped:
+                        contract = scoped["snapshot"]["contract_snapshot"]
                     period_start_date, end_date = billing_window(self._data, self._direction, _date.max)
                     if not period_start_date <= now_date <= end_date:
                         raise ValueError("Forecast outside current billing period")
+                    if stamp is not None and stamp.astimezone(now_local.tzinfo).date() < period_start_date:
+                        raise ValueError("Reading precedes forecast period")
                     start = period_start_date.isoformat()
                     actual_line = await self.hass.async_add_executor_job(
                         live_settlement_line, self._data, self._entry_id, self._direction,
-                        observed, period_start_date, now_date)
+                        observed, period_start_date, now_date, now_local)
                     forecast_energy = _Decimal(actual_line["energy_kwh"])
                     tariffs = contract.get("tariffs", contract.get("prices", [])) or []
-                    if self._direction == "consumption" and self._data.get("vm_base_charge_owner", True):
-                        full_base = sum((calendar_base_charge(tariff, day, stop) for day, stop, tariff in
-                                         tariff_intervals(contract, tariffs, period_start_date, end_date)), _Decimal(0))
-                        remaining_base = max(_Decimal(0), full_base - _Decimal(actual_line["base_amount"]))
+                    projected_tariffs = forecast_tariffs(contract, tariffs, period_start_date)
+                    remaining_gross_price = projected_gross_energy_price(contract, projected_tariffs, period_start_date, end_date,
+                        now_local, self._direction)
+                    tariff_key = CONF_PURCHASE_PRICE_NET if self._direction == "consumption" else CONF_FEED_IN_PRICE_NET
+                    remaining_tariffs = [(first, stop, gross_decimal_from_net(tariff.get(tariff_key, 0), tariff.get(CONF_VAT_RATE, 19)))
+                        for first, stop, tariff in tariff_intervals(contract, projected_tariffs, period_start_date, end_date)]
+                    if self._data.get("vm_base_charge_owner", True):
+                        remaining_base = remaining_base_charge(contract, projected_tariffs, actual_line, end_date, now_local)
                     else:
                         remaining_base = _Decimal(0)
                     current_tariff = tariff_intervals(contract, tariffs, period_start_date, now_date)[-1][2]
@@ -2514,9 +3914,13 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                     accrued_extra_charges = actual_line["charges"]
                     booking_payments, booking_credits, booking_corrections = (actual_line[key] for key in ("payments", "credits", "corrections"))
                     future_start = now_date + timedelta(days=1)
+                    schedule = self._data.get("vm_contract_advance_schedules", {}).get(self._direction, {})
+                    scope = self._data.get("vm_assignment_scopes", {}).get(self._direction, {})
                     future_groups = effective_advance_groups({"contract_snapshot": contract,
-                        "monthly_advances_snapshot": self._data.get("monthly_advances", []),
-                        "advance_rates_snapshot": self._data.get("advance_rates", [])},
+                        "temporal_advance_scopes_snapshot": scope.get("snapshot", {}).get("temporal_advance_scopes_snapshot", []),
+                        "monthly_advances_snapshot": schedule.get("monthly_advances", self._data.get("monthly_advances", [])),
+                        "advance_rates_snapshot": schedule.get("advance_rates", self._data.get("advance_rates", [])),
+                        "advance_meter_ids": {self._direction: schedule.get("meter_ids", [self._entry_id])}},
                         self._entry_id, self._direction, future_start, end_date, [],
                         automatic=self._data.get("vm_advance_owners", {}).get(self._direction, True)) if future_start <= end_date else []
                     remaining_schedule = sum((_Decimal(str(g["total"])) for g in future_groups), _Decimal(0))
@@ -2527,7 +3931,10 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                     )
                     if forecast_energy is None:
                         raise ValueError("Invalid cumulative exchange reading")
+                scope = self._data.get("vm_assignment_scopes", {}).get(self._direction)
+                shared = bool(scope and len(scope["meter_ids"]) > 1)
                 forecast_args = {
+                    "linear_only": shared,
                     "direction": self._direction,
                     "current_reading": str(forecast_energy),
                     "baseline_reading": "0",
@@ -2540,6 +3947,10 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                     "period_months": period_length, "history": self._history,
                     "booked_advances": actual_line["advances"] if actual_line is not None else self._booked_advances(period_start_date, now_date),
                     "actual_line": actual_line, "remaining_base_override": remaining_base,
+                    "remaining_gross_price": remaining_gross_price,
+                    "remaining_tariffs": remaining_tariffs,
+                    "period_references": self._history.get("period_references"),
+                    "planned_elapsed_advances": self._planned_elapsed_advances(period_start_date, now_date) if actual_line is None else None,
                     "future_scheduled_advances": remaining_schedule,
                     "season": current_season,
                     "hemisphere": "south" if float(latitude) < 0 else "north",
@@ -2557,11 +3968,33 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                 result, executed = await self.hass.async_add_executor_job(
                     timed_call, partial(calculate_forecast, **forecast_args)
                 )
+                # Individual forecasts remain individual meter shares. A contract
+                # recommendation must include every former and current participant
+                # and is exposed exactly once on the current lead meter.
+                result["forecast_contract_scope"] = None
+                result["expected_contract_end_balance_eur"] = None
+                result["expected_contract_end_balance_with_plan_eur"] = None
+                result["contract_future_scheduled_advances_eur"] = None
+                if shared:
+                    result.update(forecast_contract_scope="shared", forecast_recommendation_available=False,
+                                  forecast_recommendation_unavailable_reason="shared_contract_owner",
+                                  recommended_monthly_advance_eur=0.0, recommended_monthly_advance_change_eur=None)
+                    if str(self._entry_id) == scope["owner"]:
+                        result["forecast_contract_scope"] = "owner"
+                        try:
+                            from .forecast import shared_assignment_forecast
+                            readings = {str(m["id"]): current_reading(measurement_state(self.hass, m.get(f"{self._direction}_entity")))
+                                        for m in scope["snapshot"]["meters_snapshot"] if str(m["id"]) in scope["active_ids"]}
+                            readings[str(self._entry_id)] = observed
+                            aggregate = await self.hass.async_add_executor_job(shared_assignment_forecast, scope, self._direction, readings, now_local)
+                            result.update({k: v for k, v in aggregate.items() if k != "lines"})
+                        except (ValueError, KeyError, TypeError, ArithmeticError, OverflowError):
+                            result["forecast_recommendation_unavailable_reason"] = "shared_contract_data_incomplete"
                 self._forecast_timings["Prognosemodell"] = executed
                 self._forecast_timings["Prognosemodell Executorwartezeit"] = max(0, monotonic() - model_started - executed)
                 self._set_reliability_progress(65)
 
-                hourly_evaluations = list((getattr(self, "_learning_state", {}) or {}).get("evaluations", {}).values())
+                hourly_evaluations = [] if getattr(self,"_automatic_overrides",{}) else list((getattr(self, "_learning_state", {}) or {}).get("evaluations", {}).values())
                 from .reliability import derive_impact_weights
                 impact_weights = derive_impact_weights(result)
                 reliability_started = monotonic()
@@ -2574,7 +4007,7 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                         **self._history,
                         "context_coverage_percent": 100.0 * sum((
                             bool(self._source),
-                            latitude is not None and longitude is not None,
+                            location_known,
                             bool(period_start_date and end_date),
                             self._data.get(CONF_BASE_PRICE_NET) is not None,
                             self._data.get(CONF_PURCHASE_PRICE_NET) is not None,
@@ -2594,7 +4027,7 @@ class VerbrauchsMonitorForecastSensor(SensorEntity):
                         "forecast_factors": {
                             "meter_freshness": (
                                 max(0.0, min(100.0, 100.0 * (1.0 - max(
-                                    0.0, (now_local - state.last_updated).total_seconds()
+                                    0.0, (now_local - (stamp or state.last_updated)).total_seconds()
                                 ) / (7.0 * 86400.0))))
                                 if state.last_updated and state.state not in ("unknown", "unavailable", "none", "")
                                 else None

@@ -1,4 +1,4 @@
-/* VerbrauchsMonitor dashboard card – v0.1.1 R0258 */
+/* VerbrauchsMonitor dashboard card – v0.1.2 R0295 */
 // Build a compact signature from integration-owned sensor states. HA may
 // publish a new hass object for unrelated entities; those updates must not
 // rebuild these cards or interrupt open native controls.
@@ -12,8 +12,8 @@ function vmCardStateSignature(hass, prefix) {
     return [id, s?.state, a.vm_role, a.meter_status, a.card_meter_id, a.meter_id,
       a.card_meter_name, a.meter_name, a.unit_of_measurement,
       a.suggested_display_precision, a.last_reset_at, a.period_start_at,
-      a.last_reset, a.period_start, a.vm_current_reading, a.consumption_baseline_source, a.feed_in_baseline_source, a.consumption_baseline_updated_at, a.feed_in_baseline_updated_at, JSON.stringify(a.vm_physical_readings || []), a.vm_energy_delta, a.vm_energy_amount, a.vm_base_amount, a.vm_corrections,
-      a.forecast_consumption_enabled, a.forecast_feed_in_enabled,
+      a.last_reset, a.period_start, a.vm_current_reading, a.consumption_baseline_source, a.feed_in_baseline_source, a.consumption_baseline_updated_at, a.feed_in_baseline_updated_at, JSON.stringify(a.vm_physical_readings || []), a.vm_energy_delta, a.vm_billing_energy_kwh, a.vm_billing_energy_reading, a.vm_billing_energy_start, a.vm_billing_energy_end, a.vm_energy_amount, a.vm_base_amount, a.vm_total_costs, a.vm_corrections, a.vm_advances, a.vm_additional_payments, a.vm_credits, a.vm_extra_charges, a.vm_additional_payment_count, a.vm_correction_count, a.vm_gross_tariff_ct_kwh, a.vm_balance_reconciled, a.billing_status, a.vm_billing_period_start, a.vm_billing_period_end, JSON.stringify(a.monthly_advance_groups || []),
+      a.forecast_consumption_enabled, a.forecast_feed_in_enabled, a.vm_monthly_average, a.vm_payments_total, a.vm_annual_base_gross, a.vm_baseline_reading, a.vm_display_balance, a.vm_observed_at, a.vm_current_reading_source, a.vm_current_reading_date, a.vm_next_month, a.vm_power_display, a.vm_power_comparison, JSON.stringify(a.vm_period_progress), JSON.stringify(a.vm_missing_billing_fields),
       a.vm_role?.includes("_forecast_") ? JSON.stringify(a) : ""].join("~");
   }).join("|")}`;
 }
@@ -133,7 +133,7 @@ class VerbrauchsMonitorCard extends HTMLElement {
           const shouldRender = isVisible(role) && hasValue(state);
           if (!shouldRender) return "";
           if (role === "feed_in_power") {
-            const displayState = { ...state, state: String(Math.abs(Number(state.state))) };
+            const displayState = { ...state, state: String(state.attributes.vm_power_display ?? "unavailable") };
             return tile(label, displayState, icon);
           }
           return tile(label, state, icon);
@@ -392,10 +392,11 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
     const valid = s => s && !["unknown", "unavailable", "none", ""].includes(String(s.state).toLowerCase()) && Number.isFinite(Number(s.state));
     const num = (v, digits=2) => v !== null && v !== undefined && Number.isFinite(Number(v)) ? new Intl.NumberFormat(locale,{minimumFractionDigits:digits,maximumFractionDigits:digits}).format(Number(v)) : "–";
     const money = v => `${num(v,2)} €`;
-    const moneyCompact = v => { const n = Number(v); return Number.isFinite(n) && Math.abs(n - Math.round(n)) < 0.000001 ? `${num(Math.round(n),0)} €` : money(v); };
+    const moneyWhole = v => `${num(v,0)} €`;
+    const moneyCompact = v => Number.isInteger(Number(v)) ? `${num(v,0)} €` : money(v);
     // Tariffs are displayed with two decimal places only. The unrounded
     // backend tariff remains untouched and is still used for all calculations.
-    const tariff = v => Number.isFinite(Number(v)) ? new Intl.NumberFormat(locale,{minimumFractionDigits:2,maximumFractionDigits:2,useGrouping:false}).format(Number(v)) : "–";
+    const tariff = v => v != null && Number.isFinite(Number(v)) ? new Intl.NumberFormat(locale,{minimumFractionDigits:2,maximumFractionDigits:2,useGrouping:false}).format(Number(v)) : "–";
     const withColon = label => /:$/.test(String(label).trim()) ? String(label) : `${label}:`;
     const field = (label, value, unit="", emphasis=false, className="") => `<div class="row${emphasis?" emphasis":""}${className?` ${className}`:""}"><span>${esc(withColon(label))}</span><strong>${esc(value)}${unit?` ${esc(unit)}`:""}</strong></div>`;
 
@@ -419,36 +420,33 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
     const a = meterMeta.attributes || {};
     const meterName = a.meter_name || t("Stromzähler", "Electricity meter");
     const cardTitle = billingCardTitle(this.config, meterName);
-    const vat = Number(a.vat_rate_percent || 0);
-    const baselineC = Number(a.previous_consumption_reading ?? balance?.attributes?.baseline_reading ?? 0);
-    const baselineF = Number(a.previous_feed_in_reading ?? feedBalance?.attributes?.baseline_reading ?? 0);
+    const baselineC = balance?.attributes?.vm_baseline_reading ?? balance?.attributes?.baseline_reading ?? a.previous_consumption_reading ?? null;
+    const baselineF = feedBalance?.attributes?.vm_baseline_reading ?? feedBalance?.attributes?.baseline_reading ?? a.previous_feed_in_reading ?? null;
     const baselineMeta = (direction) => {
       const prefix = direction === "feed_in" ? "feed_in" : "consumption";
       const source = a[`${prefix}_baseline_source`] || "unknown";
-      if (!["manual", "corrected", "routine"].includes(source)) return "";
+      if (!["manual", "corrected", "routine", "automatic"].includes(source)) return "";
       const date = a[`${prefix}_baseline_updated_at`] || "";
       // Legacy editors used to mark an unchanged default as manual without
       // an edit date. Unknown provenance is not evidence of manual entry.
       if (source === "manual" && !date) return "";
-      const label = source === "routine" ? t("Abrechnungsroutine", "Billing routine") : source === "corrected" ? t("Korrigiert", "Corrected") : t("Manuell eingetragen", "Entered manually");
+      const label = source === "automatic" ? t("Automatisch", "Automatic") : source === "routine" ? t("Abrechnungsroutine", "Billing routine") : source === "corrected" ? t("Korrigiert", "Corrected") : t("Manuell eingetragen", "Entered manually");
       const dateText = /^\d{4}-\d{2}-\d{2}$/.test(String(date).slice(0,10)) ? new Intl.DateTimeFormat(locale).format(new Date(`${String(date).slice(0,10)}T00:00:00`)) : "";
-      return `<span class="baseline-meta"><span class="baseline-badge ${source === "routine" ? "routine" : "manual"}">${esc(label)}</span>${dateText ? `<span class="baseline-date">${esc(dateText)}</span>` : ""}</span>`;
+      return `<span class="baseline-meta"><span class="baseline-badge ${["routine","automatic"].includes(source) ? "routine" : "manual"}">${esc(label)}</span>${dateText ? `<span class="baseline-date">${esc(dateText)}</span>` : ""}</span>`;
     };
     const selectedPeriod = (selectedDirection === "feed_in" ? feedBalance : balance)?.attributes || {};
-    const periodStart = String(selectedPeriod.vm_billing_period_start || a.billing_period_start || a.billing_start || a.contract_start || "").slice(0,10);
-    const periodMonths = Math.max(1, Number(a.billing_period_months || 12));
-    const periodStartDate = /^\d{4}-\d{2}-\d{2}$/.test(periodStart) ? new Date(`${periodStart}T00:00:00`) : null;
-    const backendEnd=String(selectedPeriod.vm_billing_period_end||"").slice(0,10);
-    const periodEndDate = /^\d{4}-\d{2}-\d{2}$/.test(backendEnd) ? new Date(`${backendEnd}T00:00:00`) : periodStartDate ? new Date(periodStartDate.getFullYear(), periodStartDate.getMonth()+periodMonths, 0) : null;
-    const periodEndText = periodEndDate ? `${periodEndDate.getFullYear()}-${String(periodEndDate.getMonth()+1).padStart(2,"0")}-${String(periodEndDate.getDate()).padStart(2,"0")}` : "";
-    const currentC = valid(balance) && balance.attributes.vm_current_reading != null ? Number(balance.attributes.vm_current_reading) : null;
-    const currentF = valid(feedBalance) && feedBalance.attributes.vm_current_reading != null ? Number(feedBalance.attributes.vm_current_reading) : null;
-    const backendDelta = (entity) => {
-      const value = valid(entity) && entity.attributes.vm_energy_delta != null ? Number(entity.attributes.vm_energy_delta) : NaN;
-      return Number.isFinite(value) ? value : null;
-    };
-    const deltaC = currentC === null ? null : backendDelta(balance);
-    const deltaF = currentF === null ? null : backendDelta(feedBalance);
+    const selectedCounterPeriod = (selectedDirection === "feed_in" ? feed : counter)?.attributes || {};
+    const periodStart = String(selectedCounterPeriod.vm_billing_energy_start || selectedPeriod.vm_billing_period_start || "").slice(0,10);
+    const periodEndText = String(selectedCounterPeriod.vm_billing_energy_end || selectedPeriod.vm_billing_period_end || "").slice(0,10);
+    const periodEndDate = /^\d{4}-\d{2}-\d{2}$/.test(periodEndText) ? new Date(`${periodEndText}T00:00:00`) : null;
+    // Current physical readings are authoritative even while accounting is
+    // delayed or unavailable. Billing energy is a separate backend quantity.
+    const currentC = valid(counter) ? Number(counter.state) : null;
+    const currentF = valid(feed) ? Number(feed.state) : null;
+    const billingEnergy = source => valid(source) && source.attributes.vm_billing_energy_reading != null &&
+      Number(source.attributes.vm_billing_energy_reading) === Number(source.state) ? source.attributes.vm_billing_energy_kwh ?? null : null;
+    const deltaC = billingEnergy(counter);
+    const deltaF = billingEnergy(feed);
     // The direction-specific gross-price entities are the canonical tariff
     // source. Legacy mirror attributes purchase_price_net_ct_kwh and
     // feed_in_price_net_ct_kwh remain available for old dashboards and exports,
@@ -457,50 +455,70 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
     const grossPriceConsumption = get("consumption_gross_price");
     const grossPriceFeedIn = get("feed_in_gross_price");
     const priceFromGrossEntity = entity => valid(entity) ? Number(entity.state) : null;
-    const backendConsumptionPrice = Number(balance?.attributes?.vm_gross_tariff_ct_kwh);
-    const backendFeedInPrice = Number(feedBalance?.attributes?.vm_gross_tariff_ct_kwh);
+    const backendConsumptionPrice = balance?.attributes?.vm_gross_tariff_ct_kwh;
+    const backendFeedInPrice = feedBalance?.attributes?.vm_gross_tariff_ct_kwh;
     const priceC = priceFromGrossEntity(grossPriceConsumption) ?? (Number.isFinite(backendConsumptionPrice) ? backendConsumptionPrice : null);
     const priceF = priceFromGrossEntity(grossPriceFeedIn) ?? (Number.isFinite(backendFeedInPrice) ? backendFeedInPrice : null);
-    const gross = n => Number(n || 0)*(1+vat/100); // annual base price display only
-    const base = gross(a.base_price_net);
     const financeFor = (sourceState, direction, balanceState) => {
       const attrs = balanceState?.attributes || {};
       return {
-        extraCharges: Number(attrs.vm_extra_charges), credits: Number(attrs.vm_credits),
-        corrections: Number(attrs.vm_corrections), additionalPayments: Number(attrs.vm_additional_payments),
+        extraCharges: attrs.vm_extra_charges, credits: attrs.vm_credits,
+        corrections: attrs.vm_corrections, additionalPayments: attrs.vm_additional_payments,
         additionalPaymentCount: Number(attrs.vm_additional_payment_count || 0),
         correctionCount: Number(attrs.vm_correction_count || 0),
-        advancePaid: Number(attrs.vm_advances),
+        advancePaid: attrs.vm_advances, totalPayments: attrs.vm_payments_total,
         monthlyAdvanceGroups: Array.isArray(attrs.monthly_advance_groups) ? attrs.monthly_advance_groups : [],
       };
     };
     const financeC=financeFor(counter, "consumption", balance), financeF=financeFor(feed, "feed_in", feedBalance);
     const side = (isFeed) => {
-      const current=isFeed?currentF:currentC, baseline=isFeed?baselineF:baselineC, delta=isFeed?deltaF:deltaC;
+      const rawCurrent=isFeed?currentF:currentC, baseline=isFeed?baselineF:baselineC;
       const bal=isFeed?feedBalance:balance;
-      if (bal?.attributes?.billing_status === "missing_scheduled_tariff_baseline") {
-        return `<section class="side"><div>${t(
-          "Für den neuen Tarif fehlt der Zählerstand zum Abrechnungsbeginn.",
-          "The opening meter reading for the new tariff is missing."
-        )}</div></section>`;
-      }
       const balanceAttributes = bal?.attributes || {};
-      if (!valid(bal) || balanceAttributes.vm_balance_reconciled !== true ||
+      // A financial snapshot owns ALL displayed billing numbers, including
+      // its exact reading. Never mix a newer raw counter with older money.
+      // During initial calculation, show the raw counter and matching energy.
+      const snapshotReading = balanceAttributes.vm_current_reading;
+      const coherent = rawCurrent != null && snapshotReading != null &&
+        Number.isFinite(Number(snapshotReading)) && Number(snapshotReading) <= rawCurrent &&
+        balanceAttributes.vm_balance_reconciled === true && balanceAttributes.vm_energy_delta != null &&
+        Number.isFinite(Number(balanceAttributes.vm_energy_delta));
+      const current = coherent ? Number(snapshotReading) : rawCurrent;
+      const delta = coherent ? Number(balanceAttributes.vm_energy_delta) : isFeed ? deltaF : deltaC;
+      const progress = balanceAttributes.vm_period_progress;
+      const formatDays = value => Number.isInteger(value) ? String(value) : num(value,2);
+      const remainingLabel = progress ? `${num(progress.remaining_percent,2)} % · ${formatDays(progress.remaining_days)} ${t("Tage verbleibend","days remaining")}` : "";
+      const status = balanceAttributes.billing_status;
+      const fields = {contract:t("Vertrag","Contract"), billing_start:t("Abrechnungsbeginn","Billing start"), opening_reading:t("Anfangszählerstand","Opening reading"), tariff_boundary_reading:t("Zählerstand zum Tarifwechsel","Tariff change reading"), energy_price:t("Arbeitspreis","Energy price"), feed_in_price:t("Einspeisevergütung","Feed-in tariff")};
+      const missing = (balanceAttributes.vm_missing_billing_fields || []).map(key => fields[key]).filter(Boolean);
+      const observedDate = balanceAttributes.vm_observed_at ? new Intl.DateTimeFormat(locale,{day:"2-digit",month:"2-digit",year:"numeric"}).format(new Date(balanceAttributes.vm_observed_at)) : "";
+      const statusMessages = {settlement_pending:t("Abschluss ausstehend: Der Anfangszählerstand für den neuen Abrechnungszeitraum ist noch nicht bestätigt.","Settlement pending: The opening reading for the new billing period has not yet been confirmed."), initializing:t("Abrechnungsdaten werden geladen.","Loading billing data."), missing_source:t("Fehlende Angabe: Messwertquelle","Missing field: measurement source"), source_unavailable:t("Zählerstand derzeit nicht verfügbar.","Meter reading currently unavailable."), invalid_reading:t("Zählerstand ungültig.","Invalid meter reading."), period_inactive:t("Abrechnungszeitraum nicht aktiv.","Billing period not active."), assignment_conflict:t("Vertragszuordnung nicht eindeutig.","Contract assignment ambiguous."), unresolved_payment:t("Zahlung vorhanden, Zuordnung prüfen.","Payment recorded; check allocation."), manual_reading_outdated:t("Zählerstand für diesen Zeitraum fehlt.","Reading for this period missing."), missing_scheduled_tariff_baseline:t("Fehlende Angabe: Zählerstand zum Tarifwechsel","Missing field: tariff change reading"), missing_contract:t("Fehlende Angabe: Vertrag","Missing field: contract")};
+      const note = messages => {
+        const lines = [...new Set((Array.isArray(messages) ? messages : [messages]).filter(Boolean))];
+        return lines.length ? `<div class="billing-note" role="status"><strong>${esc(t("Hinweis:","Note:"))}</strong>${lines.map(line=>`<div>- ${esc(line)}</div>`).join("")}</div>` : "";
+      };
+      const readingAttributes = coherent ? balanceAttributes : (isFeed ? feed : counter)?.attributes || {};
+      const currentMeta = current != null && readingAttributes.vm_current_reading_source === "manual" && /^\d{4}-\d{2}-\d{2}$/.test(readingAttributes.vm_current_reading_date || "")
+        ? `<span class="baseline-meta"><span class="baseline-badge manual">${esc(t("Manuell eingetragen","Entered manually"))}</span><span class="baseline-date">${esc(new Intl.DateTimeFormat(locale).format(new Date(`${readingAttributes.vm_current_reading_date}T00:00:00`)))}</span></span>` : current != null && readingAttributes.vm_current_reading_source === "automatic" ? `<span class="baseline-meta"><span class="baseline-badge routine">${esc(t("Automatisch","Automatic"))}</span></span>` : "";
+      const currentRow = `<div class="row meter-reading-row"><span${currentMeta ? ' class="baseline-label"' : ""}>${esc(withColon(t("Zählerstand","Meter reading")))}${currentMeta ? `<span class="baseline-meta-inline">${currentMeta}</span>` : ""}</span><strong>${current===null?"–":esc(num(current,3))} kWh</strong></div>`;
+      const periodRow = `<div class="row period-row"><span class="period-label">${esc(withColon(t(isFeed?"Einspeisung im Abrechnungszeitraum":"Verbrauch im Abrechnungszeitraum",isFeed?"Feed-in during billing period":"Consumption during billing period")))}</span><strong>${esc(delta===null||delta<0?"–":`${num(delta,3)} kWh`)}</strong></div>`;
+      const snapshot = status === "manual_snapshot" && balanceAttributes.vm_display_balance != null;
+      if (!coherent || (!valid(bal) && !snapshot) || balanceAttributes.vm_balance_reconciled !== true ||
           ["vm_energy_amount", "vm_base_amount", "vm_total_costs", "vm_advances"].some(key => balanceAttributes[key] == null)) {
-        return `<section class="side"><div>${esc(t("Abrechnungsdaten nicht vollständig verfügbar.", "Billing data not fully available."))}</div></section>`;
+        const message = missing.length ? missing.map(label => `${t("Fehlende Angabe:","Missing field:")} ${label}`) : statusMessages[status] || t("Abrechnung derzeit nicht verfügbar.","Billing currently unavailable.");
+        return `<section class="side">${currentRow}${delta != null ? periodRow : ""}${note(message)}</section>`;
       }
       const canonicalPrice = isFeed ? priceF : priceC;
-      const price = canonicalPrice;
+      const price = balanceAttributes.vm_gross_tariff_ct_kwh ?? canonicalPrice;
       const amount = Number(balanceAttributes.vm_energy_amount);
       const sourceState=isFeed?feed:counter, finance=isFeed?financeF:financeC;
       const displayedAmount = amount;
       const displayedBase = Number(balanceAttributes.vm_base_amount);
       const totalCosts = Number(balanceAttributes.vm_total_costs);
-      const monthlyAdvance = Number((sourceState?.attributes || {}).monthly_advance_gross ?? 0);
-      const balanceValue = valid(bal) ? Number(bal.state) : null;
+      const balanceValue = snapshot ? balanceAttributes.vm_display_balance : valid(bal) ? Number(bal.state) : null;
       const balanceClass = balanceValue === null || balanceValue === 0 ? "settled" : balanceValue < 0 ? "liability" : "credit";
       const balanceLabel = balanceValue === null ? (isFeed?t("Aktuelles Guthaben","Current credit"):t("Offener Betrag","Outstanding amount")) : balanceValue < 0 ? t("Offener Betrag","Outstanding amount") : balanceValue > 0 ? t("Aktuelles Guthaben","Current credit") : t("Ausgeglichen","Settled");
-      const balanceText = balanceValue === null ? "–" : `${balanceValue > 0 ? "+" : balanceValue < 0 ? "−" : ""}${money(Math.abs(balanceValue))}`;
+      const balanceText = balanceValue === null ? "–" : `${balanceValue > 0 ? "+" : balanceValue < 0 ? "−" : ""}${money(balanceValue < 0 ? -balanceValue : balanceValue)}`;
       // Forecast sensors are unique to this logical meter and billing direction.
       // Keep their values informational: they never modify the live account balance.
       const forecastBalance = get(`${isFeed ? "feed_in" : "consumption"}_forecast_annual_balance`);
@@ -526,7 +544,9 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
       const recommendationAvailable = valid(forecastAdvance) && Number.isFinite(Number(forecastAdvance.state)) && recommendationAttributes.forecast_recommendation_available !== false;
       let recommendationUnavailableText = "";
       if (forecastEnabled && !recommendationAvailable) {
-        if (recommendationReason === "final_payment_period") {
+        if (recommendationReason === "scheduled") {
+          recommendationUnavailableText = t("Die nächste Abschlagsempfehlung wird planmäßig ermittelt.", "The next monthly advance recommendation will be calculated as scheduled.");
+        } else if (recommendationReason === "final_payment_period") {
           recommendationUnavailableText = t(
             "Für den verbleibenden Abrechnungszeitraum wird kein möglicher neuer Abschlag mehr berechnet. Der finanzielle Ausgleich erfolgt über die Jahresabrechnung.",
             "No possible new monthly advance is calculated for the remaining billing period. The financial balance will be settled through the annual bill."
@@ -552,9 +572,9 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
         ${forecastBalance?.attributes?.forecast_stale === true || forecastAdvance?.attributes?.forecast_stale === true ? `<div class="forecast-season">${esc(t("Letzte gespeicherte Prognose – noch nicht aktualisiert", "Last saved forecast – not yet updated"))}</div>` : ""}
         ${seasonLabel ? `<div class="forecast-season">${esc(t("Jahreszeit:","Season:"))} ${esc(seasonLabel)}</div>` : ""}
         <div class="forecast-heading">${esc(t("Prognose zum Abrechnungsende am", "Forecast at the end of the billing period on"))}${forecastEndLabel ? ` <span>${esc(forecastEndLabel)}</span>` : ""}</div>
-        ${showForecastReliability ? `<div class="forecast-reliability">${esc(t("Zuverlässigkeit:", "Reliability:"))} ${hasForecastReliability ? `${forecastReliability.toLocaleString(locale, {minimumFractionDigits:0, maximumFractionDigits:1})} %` : reliabilityPending ? `<span>${esc(t("wird ermittelt", "being determined"))} (${Math.max(0, Math.min(100, Math.round(reliabilityProgress)))} %)<span class="reliability-spinner" role="status" aria-label="${esc(t("Ermittlung läuft", "Calculation in progress"))}"></span></span>` : `<span>${esc(t("keine Bewertungsgrundlage", "no assessment basis"))}</span>`}${reliabilityIsInitial ? ` <small>${esc(t("(vorläufiger Startwert)", "(provisional starting value)"))}</small>` : ""}</div>` : ""}
+        ${showForecastReliability ? `<div class="forecast-reliability">${esc(t("Zuverlässigkeit:", "Reliability:"))} ${hasForecastReliability ? `${forecastReliability.toLocaleString(locale, {minimumFractionDigits:0, maximumFractionDigits:1})} %` : reliabilityPending ? `<span>${esc(t("wird ermittelt", "being determined"))} (${num(reliabilityProgress,0)} %)<span class="reliability-spinner" role="status" aria-label="${esc(t("Ermittlung läuft", "Calculation in progress"))}"></span></span>` : `<span>${esc(t("keine Bewertungsgrundlage", "no assessment basis"))}</span>`}${reliabilityIsInitial ? ` <small>${esc(t("(vorläufiger Startwert)", "(provisional starting value)"))}</small>` : ""}</div>` : ""}
         ${valid(forecastBalance) ? `<div class="forecast-balance"><span>${esc(t("Erwarteter Abrechnungssaldo:", "Expected billing balance:"))}</span><strong class="${Number(forecastBalance.state) < 0 ? "negative" : "positive"}">${esc(`${Number(forecastBalance.state) > 0 ? "+" : Number(forecastBalance.state) < 0 ? "−" : ""}${money(Math.abs(Number(forecastBalance.state)))}`)}</strong></div>` : ""}
-        ${recommendationAvailable ? `<div class="forecast-advance"><span>${esc(t("Voraussichtlicher monatlicher Abschlag:", "Likely monthly advance:"))}</span><div class="forecast-advance-line"><strong>${esc(money(recommendedMonthlyAdvance))}</strong><span class="forecast-monthly-unit">${esc(t("pro Monat", "per month"))}</span><span class="forecast-start-month">→ ${esc(t("ab", "from"))} ${esc(new Intl.DateTimeFormat(locale, {month:"long"}).format(new Date(new Date().getFullYear(), new Date().getMonth()+1, 1)))}</span></div>${forecastAdvance.attributes?.advance_recommendation_limit_applied ? `<small class="forecast-limit-note">${esc(t("Die Empfehlung ist wegen der begrenzten Datenbasis vorsichtig angepasst.", "The recommendation is conservatively adjusted due to limited data."))}</small>` : ""}${forecastAdvance.attributes?.forecast_recommendation_is_initial ? `<small class="forecast-limit-note">${esc(t("Vorläufige Berechnung auf Basis des Startmodells.", "Provisional calculation based on the initial model."))}</small>` : ""}</div>` : recommendationUnavailableText ? `<div class="forecast-unavailable">${esc(recommendationUnavailableText)}</div>` : ""}
+        ${recommendationAvailable ? `<div class="forecast-advance"><span>${esc(t("Voraussichtlicher monatlicher Abschlag:", "Likely monthly advance:"))}</span><div class="forecast-advance-line"><strong>${esc(moneyWhole(recommendedMonthlyAdvance))}</strong><span class="forecast-monthly-unit">${esc(t("pro Monat", "per month"))}</span><span class="forecast-start-month">→ ${esc(t("ab", "from"))} ${esc(balanceAttributes.vm_next_month ? new Intl.DateTimeFormat(locale, {month:"long"}).format(new Date(`${balanceAttributes.vm_next_month}T00:00:00`)) : "–")}</span></div>${forecastAdvance.attributes?.advance_recommendation_limit_applied ? `<small class="forecast-limit-note">${esc(t("Die Empfehlung ist wegen der begrenzten Datenbasis vorsichtig angepasst.", "The recommendation is conservatively adjusted due to limited data."))}</small>` : ""}${forecastAdvance.attributes?.forecast_recommendation_is_initial ? `<small class="forecast-limit-note">${esc(t("Vorläufige Berechnung auf Basis des Startmodells.", "Provisional calculation based on the initial model."))}</small>` : ""}</div>` : recommendationUnavailableText ? `<div class="forecast-unavailable">${esc(recommendationUnavailableText)}</div>` : ""}
       </section>`;
       const physicalReadings = Array.isArray(balanceAttributes.vm_physical_readings) ? balanceAttributes.vm_physical_readings : [];
       const meterChangeRows = physicalReadings.map((segment, index) => {
@@ -562,106 +582,56 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
         const status = segment.replaced ? t("Ausgetauschter Zähler", "Replaced meter") : t("Aktiver Zähler", "Active meter");
         const openingLabel = index === 0 ? t("Zählerstand Abrechnungsbeginn", "Meter reading at billing start") : t("Anfangszählerstand", "Opening meter reading");
         const closingLabel = segment.replaced ? t("Endzählerstand", "Final meter reading") : t("Zählerstand", "Meter reading");
-        return `<div class="meter-reading-row physical-meter-heading"><strong>${esc(heading)}</strong><small>${esc(status)}</small></div>${field(openingLabel, num(segment.opening, 3), "kWh")}${field(closingLabel, num(segment.closing, 3), "kWh")}`;
+        return `<div class="meter-reading-row physical-meter-heading"><strong>${esc(heading)}</strong><small>${esc(status)}</small></div>${field(openingLabel, num(segment.opening, 3), "kWh")}${!segment.replaced && index === physicalReadings.length - 1 ? currentRow : field(closingLabel, num(segment.closing, 3), "kWh")}`;
       }).join("");
       return `<section class="side">
+        ${snapshot ? note(`${t("Letzter Zählerstand vom","Last meter reading from")} ${observedDate}`) : ""}
         ${meterChangeRows || `<div class="row baseline-row"><span class="baseline-label">${esc(withColon(t("Zählerstand Abrechnungsbeginn","Meter reading at billing start")))}<span class="baseline-meta-inline">${baselineMeta(isFeed ? "feed_in" : "consumption")}</span></span><strong>${esc(num(baseline,3))} kWh</strong></div>
-        <div class="row meter-reading-row"><span>${esc(withColon(t("Zählerstand","Meter reading")))}</span><strong>${current===null?"–":esc(num(current,3))} kWh</strong></div>`}
-        <div class="row period-row"><span class="period-label">${esc(withColon(t(isFeed?"Einspeisung im Abrechnungszeitraum":"Verbrauch im Abrechnungszeitraum",isFeed?"Feed-in during billing period":"Consumption during billing period")))}</span><strong>${esc(delta===null||delta<0?"–":`${num(delta,3)} kWh`)}</strong></div>
+        ${currentRow}`}
+        ${periodRow}
         <div class="period-meta-row">
-          ${(() => {
-            if (!periodStartDate || !periodEndDate) return "";
-            const now = new Date();
-            const start = new Date(periodStartDate.getFullYear(), periodStartDate.getMonth(), periodStartDate.getDate());
-            const endExclusive = new Date(periodEndDate.getFullYear(), periodEndDate.getMonth(), periodEndDate.getDate() + 1);
-            const elapsedMs = Math.max(0, Math.min(now.getTime(), endExclusive.getTime()) - start.getTime());
-            const totalMs = Math.max(1, endExclusive.getTime() - start.getTime());
-            const percent = Math.min(100, elapsedMs / totalMs * 100);
-            let wholeMonths = 0;
-            let anchor = new Date(start);
-            while (wholeMonths < 240 && new Date(start.getFullYear(), start.getMonth() + wholeMonths + 1, start.getDate()) <= now) {
-              wholeMonths++;
-              anchor = new Date(start.getFullYear(), start.getMonth() + wholeMonths, start.getDate());
-            }
-            const residualDays = Math.max(0, (Math.min(now.getTime(), endExclusive.getTime()) - anchor.getTime()) / 86400000);
-            const fmt = value => Number.isInteger(value) ? String(value) : value.toLocaleString(locale, {minimumFractionDigits:2, maximumFractionDigits:2});
-            const duration = `${wholeMonths} ${t("Monate","months")} und ${fmt(residualDays)} ${t("Tage","days")}`;
-            return `<span class="baseline-meta period-progress">${percent.toLocaleString(locale, {minimumFractionDigits:2, maximumFractionDigits:2})} % · ${esc(duration)}</span>`;
-          })()}
+          ${progress ? `<span class="baseline-meta period-progress">${num(progress.elapsed_percent,2)} % · ${esc(`${progress.months} ${t("Monate","months")} und ${formatDays(progress.elapsed_days)} ${t("Tage","days")}`)}</span>` : ""}
           ${(() => {
             const power = isFeed ? feedPower : consumptionPower;
             if (!valid(power)) return "";
-            const watts = state => {
-              if (!valid(state)) return null;
-              const factor = {W:1,kW:1e3,MW:1e6,GW:1e9,TW:1e12}[state.attributes.unit_of_measurement || "W"];
-              return factor === undefined ? null : Number(state.state) * factor;
-            };
-            const consumptionValue = watts(consumptionPower);
-            const feedRaw = watts(feedPower);
-            const feedInValue = feedRaw === null ? null : Math.abs(feedRaw);
-            if ((isFeed ? feedInValue : consumptionValue) === null) return "";
-            // Color only the displayed Watt value when a positive feed-in value
-            // exists. The comparison uses magnitudes and never changes sensor data.
-            let comparisonClass = "";
-            if (feedInValue !== null && feedInValue > 0 && consumptionValue !== null) {
-              const difference = feedInValue - consumptionValue;
-              comparisonClass = Math.abs(difference) <= 0.01 ? "power-equal" : difference > 0 ? "power-higher" : "power-lower";
-            }
-            return `<span class="current-power"><span>${esc(withColon(t(isFeed?"Aktuelle Einspeisung":"Aktueller Verbrauch",isFeed?"Current feed-in":"Current consumption")))}</span><strong class="${comparisonClass}">${esc(num(isFeed ? feedInValue : consumptionValue, 0))} Watt</strong></span>`;
+            const value = power.attributes.vm_power_display;
+            if (value == null) return "";
+            const comparisonClass = ["power-equal","power-higher","power-lower"].includes(power.attributes.vm_power_comparison) ? power.attributes.vm_power_comparison : "";
+            return `<span class="current-power"><span>${esc(withColon(t(isFeed?"Aktuelle Einspeisung":"Aktueller Verbrauch",isFeed?"Current feed-in":"Current consumption")))}</span><strong class="${comparisonClass}">${esc(num(value, 0))} Watt</strong></span>`;
           })()}
         </div>
         ${field(isFeed?t("Einspeisevergütung","Feed-in tariff"):t("Arbeitspreis","Energy price"),tariff(price),"ct/kWh",false,"tariff-row")}
         <div class="finance-group"><h4>${withColon(isFeed?t("Vergütung","Remuneration"):t("Kosten","Costs"))}</h4>
           ${isFeed ? `<div class="row"><span>${esc(withColon(t("Einspeisevergütung","Feed-in remuneration")))}</span><strong>${amount===null?"–":money(displayedAmount)}</strong></div>` : field(t("Energiekosten","Energy costs"),amount===null?"–":money(displayedAmount))}
-          ${!isFeed?`<div class="row"><span>${esc(withColon(t("Anteiliger Grundpreis","Prorated base price")))} <span class="informational">(${money(base)})</span></span><strong>${money(displayedBase)}</strong></div>`:""}
+          ${(!isFeed || (Number.isFinite(displayedBase) && displayedBase !== 0) || Number(balanceAttributes.vm_annual_base_gross) > 0)?`<div class="row"><span>${esc(withColon(t("Anteiliger Grundpreis","Prorated base price")))} <span class="informational">(${money(balanceAttributes.vm_annual_base_gross)})</span></span><strong>${money(displayedBase)}</strong></div>`:""}
           ${finance.extraCharges?field(isFeed?t("Zusätzliche Vergütung","Additional remuneration"):t("Zusatzkosten","Extra charges"),money(finance.extraCharges)):""}
-          ${!isFeed?(() => {
-            // The monthly average is based on the billing-period start, not on
-            // when the historical baseline reading was entered or edited.
-            // Use the configured billing-period start and the exact current
-            // local timestamp. The current day is therefore included only up
-            // to now, not as a complete calendar day. Ignore the timestamp at
-            // which a historical baseline was manually entered.
-            const billingStartTimestamp = periodStart;
-            const now = new Date();
-            const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(billingStartTimestamp);
-            const billingStart = match
-              ? new Date(Number(match[1]), Number(match[2])-1, Number(match[3]), 0, 0, 0, 0)
-              : null;
-            const elapsedDays = billingStart && now >= billingStart
-              ? (now.getTime() - billingStart.getTime()) / 86400000
-              : 0;
-            // Average all accrued period costs over the elapsed time since
-            // billing-period start. The historical baseline entry timestamp
-            // is deliberately not part of this calculation.
-            const monthlyAverage = elapsedDays > 0 && amount !== null
-              ? totalCosts / elapsedDays * 30.436875
-              : null;
-            return `<div class="row cost-average"><span>${esc(withColon(t("Ø im Monat","Average per month")))}</span><strong>${monthlyAverage === null ? esc(t("noch nicht berechenbar","not yet calculable")) : `${esc(money(monthlyAverage))}`}</strong></div>${field(t("Aktueller Abrechnungszeitraum","Current billing period"),money(totalCosts),"",true)}`;
-          })():""}
+          ${(() => {
+            const monthlyAverage = balanceAttributes.vm_monthly_average ?? null;
+            return `<div class="row cost-average"><span>${esc(withColon(t("Ø im Monat","Average per month")))}</span><strong>${monthlyAverage === null ? esc(t("noch nicht berechenbar","not yet calculable")) : `${esc(money(monthlyAverage))}`}</strong></div>${!isFeed ? field(t("Aktueller Abrechnungszeitraum","Current billing period"),money(totalCosts),"",true) : ""}`;
+          })()}
           ${isFeed?`<h4>${t("Bereits erhalten:","Received:")}</h4>${finance.monthlyAdvanceGroups.map(group => {
             const monthLabel = (key) => { const [year, month] = String(key).split("-").map(Number); return new Intl.DateTimeFormat(locale, { month: "long" }).format(new Date(year, month - 1, 1)); };
             const label = Number(group.count) === 1 ? `${monthLabel(group.from_month)}` : `${monthLabel(group.from_month)} – ${monthLabel(group.to_month)} (${Number(group.count)} × ${moneyCompact(group.monthly_amount)})`;
             return `<div class="row"><span>${esc(label)}</span><strong>${money(group.total)}</strong></div>`;
           }).join("")}
-          ${finance.additionalPayments !== 0 ? field(
+          ${finance.additionalPayments != null && finance.additionalPayments !== 0 ? field(
             finance.additionalPaymentCount === 1
               ? t("Sonderzahlung","Additional payment")
               : t("Sonderzahlungen","Additional payments"),
             money(finance.additionalPayments)
           ) : ""}
-          ${finance.corrections !== 0 ? field(
+          ${finance.corrections != null && finance.corrections !== 0 ? field(
             finance.correctionCount === 1 ? t("Korrektur","Correction") : t("Korrekturen","Corrections"),
             money(finance.corrections)
           ) : ""}
-          <div class="row total-row"><span>${esc(withColon(t("Gesamt erhaltene Zahlungen","Total payments received")))}</span><strong>${money(finance.advancePaid+finance.additionalPayments+finance.corrections)}</strong></div>
+          <div class="row total-row"><span>${esc(withColon(t("Gesamt erhaltene Zahlungen","Total payments received")))}</span><strong>${money(finance.totalPayments)}</strong></div>
 `:`<h4>${t("Bereits bezahlt:","Already paid:")}</h4>
           ${finance.monthlyAdvanceGroups.map(group => {
             const monthLabel = (key) => { const [year, month] = String(key).split("-").map(Number); return new Intl.DateTimeFormat(locale, { month: "long" }).format(new Date(year, month - 1, 1)); };
             const label = Number(group.count) === 1 ? `${monthLabel(group.from_month)}` : `${monthLabel(group.from_month)} – ${monthLabel(group.to_month)} (${Number(group.count)} × ${moneyCompact(group.monthly_amount)})`;
             return `<div class="row"><span>${esc(label)}</span><strong>${money(group.total)}</strong></div>`;
           }).join("")}
-          ${finance.additionalPayments !== 0 ? field(
+          ${finance.additionalPayments != null && finance.additionalPayments !== 0 ? field(
             finance.additionalPaymentCount === 1
               ? t("Summe der Sonderzahlung","Total additional payment")
               : t("Summe der Sonderzahlungen","Total additional payments"),
@@ -669,14 +639,14 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
             "",
             true
           ) : ""}
-          ${finance.corrections !== 0 ? field(
+          ${finance.corrections != null && finance.corrections !== 0 ? field(
             finance.correctionCount === 1 ? t("Korrektur","Correction") : t("Korrekturen","Corrections"),
             money(finance.corrections)
           ) : ""}
-          <div class="row total-row"><span>${esc(withColon(t("Gesamt geleistete Zahlungen","Total payments received")))}</span><strong>${money(finance.advancePaid+finance.additionalPayments+finance.corrections)}</strong></div>
+          <div class="row total-row"><span>${esc(withColon(t("Gesamt geleistete Zahlungen","Total payments received")))}</span><strong>${money(finance.totalPayments)}</strong></div>
 ` }
           ${finance.credits?field(t("Gutschriften","Credits"),money(finance.credits)):""}
-          <div class="grand-balance ${balanceClass}">${field(balanceLabel,balanceText,"",true)}</div>
+          <div class="grand-balance ${balanceClass}">${field(balanceLabel,balanceText,"",true)}${remainingLabel ? `<span class="balance-remaining">${esc(remainingLabel)}</span>` : ""}</div>
           ${forecastEnabled ? forecastBox : ""}
         </div></section>`;
     };
@@ -686,9 +656,9 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
     if (selectedCounter || selectedBalance) directions.push({kind:selectedDirection,html:side(selectedDirection === "feed_in")});
     const periodStartForMeter=periodStart;
     let periodText="";
-    if (/^\d{4}-\d{2}-\d{2}$/.test(periodStartForMeter)) {
-      const start=new Date(`${periodStartForMeter}T00:00:00`), months=Math.max(1,Number(a.billing_period_months||12));
-      const end=periodEndDate || new Date(start.getFullYear(),start.getMonth()+months,0);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(periodStartForMeter) && periodEndDate) {
+      const start=new Date(`${periodStartForMeter}T00:00:00`);
+      const end=periodEndDate;
       const fmt=new Intl.DateTimeFormat(locale,{day:"2-digit",month:"2-digit",year:"numeric"});
       periodText=`<div class="billing-period-line">${t("Abrechnungszeitraum:","Billing period:")} ${fmt.format(start)} – ${fmt.format(end)}</div>`;
     }
@@ -702,8 +672,9 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
         .content{box-sizing:border-box;width:100%;min-width:0;padding:20px}
         .card-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin:0 0 18px;min-width:0}
         .heading-copy{min-width:0}.card-heading h1{font-size:1.5rem;font-weight:400;margin:0}.card-heading h2{font-size:1rem;font-weight:600;margin:5px 0 0}
-        .period-info{margin-top:5px;color:var(--secondary-text-color);font-size:.9rem;line-height:1.45}.billing-period-line{overflow-wrap:anywhere}.billing-period-line + .billing-status-line{margin-top:4px}.billing-direction-name{color:var(--primary-color);font-size:1rem}.heading-copy:not(:has(h1)) .period-info{margin-top:0}@media(max-width:520px){.billing-period-line{font-size:.88em}}
+        .period-info{margin-top:5px;color:var(--secondary-text-color);font-size:.9rem;line-height:1.45}.billing-period-line{overflow-wrap:anywhere}.billing-period-line + .billing-status-line{margin-top:2px}.billing-direction-name{color:var(--primary-color);font-size:1rem}.heading-copy:not(:has(h1)) .period-info{margin-top:0}@media(max-width:520px){.billing-period-line{font-size:.88em}}
         .billing-direction{display:block;width:100%;min-width:0}
+        .billing-note{color:var(--secondary-text-color);font-size:.85rem;line-height:1.4;margin:0 0 6px}.billing-note strong{display:block;font-weight:700;text-decoration:none}.billing-note div{margin:0;padding:0}
         .side{box-sizing:border-box;width:100%;min-width:0;padding:0}
         .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--divider-color)}
         .period-row{align-items:center;padding:4px 0 0;border-bottom:0}.period-label{display:inline-flex;flex-direction:column;align-items:flex-start;gap:0;line-height:18px}.period-meta-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:12px;padding:0 0 5px;border-bottom:1px solid var(--divider-color)}.period-progress{display:block;margin:0;font-size:10px;line-height:12px;color:var(--secondary-text-color)}
@@ -729,7 +700,7 @@ class VerbrauchsMonitorBillingCard extends HTMLElement {
         .baseline-badge.manual{color:#145a9e;background:#dcecfb}
         .baseline-date{color:var(--secondary-text-color);font-size:9px;line-height:10px}
         .finance-group{margin-top:10px;padding-top:8px;border-top:2px solid var(--divider-color)}.finance-group h4{font-size:.95rem;margin:8px 0 4px;color:var(--primary-text-color)}
-        .grand-balance{margin-top:10px;padding:10px;border-radius:8px;font-size:1.08rem}.grand-balance .row{border:0}.grand-balance .row strong{font-size:1.15rem}.grand-balance.liability{background:color-mix(in srgb,var(--error-color,#db4437) 12%,var(--card-background-color,#fff));color:var(--error-color,#db4437)}.grand-balance.credit{background:color-mix(in srgb,var(--success-color,#0b8043) 12%,var(--card-background-color,#fff));color:var(--success-color,#0b8043)}.grand-balance.settled{background:var(--secondary-background-color);color:var(--secondary-text-color)}.grand-balance .row span,.grand-balance .row strong{color:inherit}
+        .grand-balance{position:relative;margin-top:10px;padding:10px;border-radius:8px;font-size:1.08rem}.grand-balance .row{border:0}.grand-balance .row strong{font-size:1.15rem}.grand-balance.liability{background:color-mix(in srgb,var(--error-color,#db4437) 12%,var(--card-background-color,#fff));color:var(--error-color,#db4437)}.grand-balance.credit{background:color-mix(in srgb,var(--success-color,#0b8043) 12%,var(--card-background-color,#fff));color:var(--success-color,#0b8043)}.grand-balance.settled{background:var(--secondary-background-color);color:var(--secondary-text-color)}.grand-balance .row span,.grand-balance .row strong{color:inherit}.grand-balance .balance-remaining{position:absolute;left:10px;bottom:3px;display:block;font-size:9px;line-height:10px;color:inherit;white-space:nowrap;pointer-events:none}
         .forecast-box{margin-top:10px;padding:13px 14px;border-radius:8px;background:var(--card-background-color);color:var(--primary-text-color);border:1.5px solid var(--divider-color)}
         .forecast-season{font-size:12px;opacity:.8;margin:0 0 4px}.forecast-heading{font-weight:700;font-size:clamp(.78rem,.96rem,1rem);margin-bottom:2px;color:var(--primary-text-color);white-space:nowrap;letter-spacing:-.01em}.forecast-heading span{font-weight:400;color:var(--primary-text-color);white-space:nowrap}.reliability-spinner{display:inline-block;width:.72em;height:.72em;margin-left:.35em;vertical-align:-.05em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:vm-spin 3s linear infinite}@keyframes vm-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.reliability-spinner{animation:none;border-right-color:currentColor}}
         .total-row strong{font-weight:700}.forecast-reliability{font-size:.76rem;line-height:1.35;color:var(--secondary-text-color);margin:0 0 8px}
@@ -867,7 +838,7 @@ class VerbrauchsMonitorPeriodCard extends HTMLElement {
       if(first && !heading && title && title.replace(/:$/, "") === esc(defaultHeading.replace(/:$/, ""))) {
         heading = String(this.config.title).trim(); title = "";
       }
-      const tiles = available.map(item => `<div class="period-tile"><div class="vm-period-tile-heading"><span>${esc(item.label)}</span><ha-icon icon="${item.icon}"></ha-icon></div><div class="period-value">${format(item.state)}</div></div>`).join("");
+      const tiles = available.map(item => `<div class="period-tile" role="button" tabindex="0" data-entity-id="${esc(item.state.entity_id)}"><div class="vm-period-tile-heading"><span>${esc(item.label)}</span><ha-icon icon="${item.icon}"></ha-icon></div><div class="period-value">${format(item.state)}</div></div>`).join("");
       return `<section class="period-section">${heading ? `<h2>${esc(heading)}${resetText}</h2>` : resetText ? `<div class="reset-only">${resetText}</div>` : ""}<div class="period-grid">${tiles}</div></section>`;
     };
     const options = meters.map(m => `<option value="${esc(m.id)}" ${m.id===this._selectedMeterId?"selected":""}>${esc(m.name)}</option>`).join("");
@@ -879,8 +850,20 @@ class VerbrauchsMonitorPeriodCard extends HTMLElement {
       return renderDirection(section.direction, meter, section, index === 0);
     }).join("") : (selected ? `${renderDirection("consumption")}${renderDirection("feed_in")}` : "");
     this.innerHTML = `<ha-card>${title ? `<h1 class="vm-period-card-title">${title}</h1>` : ""}<div class="period-content" style="${title ? "" : "padding-top:20px"}">${selector}${sections}</div></ha-card><style>
-      :host{display:block;min-width:0}ha-card{overflow:hidden}.vm-period-card-title{margin:0;padding:20px 20px 5px;font-size:1.5rem;font-weight:400;line-height:1.25;color:var(--ha-card-header-color,var(--primary-text-color));overflow-wrap:anywhere}.period-content{padding:0 20px 20px;display:grid;gap:12px;min-width:0}.period-picker{display:grid;gap:7px;padding:12px;border:1px solid var(--divider-color);border-radius:12px;background:var(--secondary-background-color);font-size:13px;font-weight:600;color:var(--secondary-text-color)}.period-picker select{box-sizing:border-box;width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--divider-color);border-radius:8px;background:var(--card-background-color);color:var(--primary-text-color);font:inherit}.period-section{display:grid;gap:10px;min-width:0}.period-section h2{margin:0;font-size:1.5rem;font-weight:400;line-height:1.25;color:var(--primary-text-color);overflow-wrap:anywhere}.reset{display:inline;font-size:.58em;font-weight:400;color:var(--secondary-text-color)}.period-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.period-tile{min-width:0;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:baseline;gap:8px;padding:14px;border:1px solid var(--divider-color);border-radius:12px;background:var(--card-background-color)}.vm-period-tile-heading{display:contents}.period-tile .period-value{grid-row:2;grid-column:1/-1;display:flex;align-items:baseline;gap:.22em;min-width:0;font-size:clamp(18px,3.2vw,28px)}.vm-period-tile-heading span{grid-row:1;grid-column:1;align-self:center;min-width:0;overflow-wrap:anywhere;color:var(--secondary-text-color);font-size:14px;font-weight:500;line-height:1.25}.vm-period-tile-heading ha-icon{grid-row:1;grid-column:2;place-self:center;color:var(--state-icon-color,var(--primary-color));--mdc-icon-size:24px}.period-tile .period-value span{min-width:0;line-height:1.2;color:var(--primary-text-color);white-space:nowrap;overflow:hidden;text-overflow:clip;font-variant-numeric:tabular-nums}.period-tile .period-value small{flex:none;font-size:.58em;color:var(--secondary-text-color,#626262)}@media(max-width:420px){.period-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.vm-period-card-title{padding-inline:10px}.period-content{padding:0 10px 10px}.period-tile{padding:10px}.period-tile .period-value{font-size:clamp(16px,4.8vw,23px)}}
+      :host{display:block;min-width:0}ha-card{overflow:hidden}.vm-period-card-title{margin:0;padding:20px 20px 5px;font-size:1.5rem;font-weight:400;line-height:1.25;color:var(--ha-card-header-color,var(--primary-text-color));overflow-wrap:anywhere}.period-content{padding:0 20px 20px;display:grid;gap:12px;min-width:0}.period-picker{display:grid;gap:7px;padding:12px;border:1px solid var(--divider-color);border-radius:12px;background:var(--secondary-background-color);font-size:13px;font-weight:600;color:var(--secondary-text-color)}.period-picker select{box-sizing:border-box;width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--divider-color);border-radius:8px;background:var(--card-background-color);color:var(--primary-text-color);font:inherit}.period-section{display:grid;gap:10px;min-width:0}.period-section h2{margin:0;font-size:1.5rem;font-weight:400;line-height:1.25;color:var(--primary-text-color);overflow-wrap:anywhere}.reset{display:inline;font-size:.58em;font-weight:400;color:var(--secondary-text-color)}.period-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.period-tile{min-width:0;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:baseline;gap:8px;padding:14px;border:1px solid var(--divider-color);border-radius:12px;background:var(--card-background-color)}.vm-period-tile-heading{display:contents}.period-tile[role=button]{cursor:pointer}.period-tile:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}.period-tile .period-value{grid-row:2;grid-column:1/-1;display:flex;align-items:baseline;gap:.22em;min-width:0;font-size:clamp(18px,3.2vw,28px)}.vm-period-tile-heading span{grid-row:1;grid-column:1;align-self:center;min-width:0;overflow-wrap:anywhere;color:var(--secondary-text-color);font-size:14px;font-weight:500;line-height:1.25}.vm-period-tile-heading ha-icon{grid-row:1;grid-column:2;place-self:center;color:var(--state-icon-color,var(--primary-color));--mdc-icon-size:24px}.period-tile .period-value span{min-width:0;line-height:1.2;color:var(--primary-text-color);white-space:nowrap;overflow:hidden;text-overflow:clip;font-variant-numeric:tabular-nums}.period-tile .period-value small{flex:none;font-size:.58em;color:var(--secondary-text-color,#626262)}@media(max-width:420px){.period-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.vm-period-card-title{padding-inline:10px}.period-content{padding:0 10px 10px}.period-tile{padding:10px}.period-tile .period-value{font-size:clamp(16px,4.8vw,23px)}}
       </style>`;
+    for (const tile of this.querySelectorAll?.(".period-tile[data-entity-id]") || []) {
+      const open = event => {
+        event.stopPropagation();
+        this.dispatchEvent(new CustomEvent("hass-more-info", {
+          detail: { entityId: tile.dataset.entityId }, bubbles: true, composed: true
+        }));
+      };
+      tile.addEventListener("click", open);
+      tile.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(event); }
+      });
+    }
     this.querySelector("#period-meter")?.addEventListener("change", e => {
       this._selectedMeterId = e.target.value;
       try { localStorage.setItem(storageKey, this._selectedMeterId); } catch (_) { /* storage optional */ }

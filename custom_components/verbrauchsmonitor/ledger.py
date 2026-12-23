@@ -162,7 +162,8 @@ def calculate_recorded_advance_total(*, bookings, period_start=None, as_of=None,
     """Sum only proven advance bookings inside the active billing window.
 
     Contractual monthly amounts are expected/due values, not payment evidence.
-    Only explicit ``advance`` bookings are deducted from an account balance.
+    This audit helper counts only explicit ``advance`` bookings; the
+    effective account calculation also includes due scheduled advances.
     """
     from datetime import date
 
@@ -294,12 +295,28 @@ def build_monthly_advance_groups(*, period_start, as_of=None, period_end=None, m
     } for group in groups]
 
 
+def financial_display_totals(lines):
+    """Sum already rounded ledger items with the same labels in every view.
+
+    Credits remain separate account adjustments, not tariff costs or payments.
+    Extra charges (additional remuneration for feed-in) belong to total costs
+    or remuneration, without inventing a tax breakdown for a gross booking.
+    """
+    lines = tuple(lines)
+    totals = {key: sum((_decimal(line[key]) for line in lines), Decimal(0))
+              for key in ('energy_amount', 'base_amount', 'charges', 'advances', 'payments', 'corrections', 'credits', 'balance')}
+    totals['tariff_total'] = totals['energy_amount'] + totals['base_amount']
+    totals['cost_total'] = totals['tariff_total'] + totals['charges']
+    totals['payment_total'] = totals['advances'] + totals['payments'] + totals['corrections']
+    return totals
+
+
 def calculate_customer_balance(*, direction: str, energy_amount, base_amount=0, extra_charges=0,
                                 advances=0, additional_payments=0, credits=0, corrections=0) -> Decimal:
     """Return the signed customer balance from cent-rounded billing lines.
 
     Positive values are customer credit/receivables; negative consumption
-    values are liabilities. Advances represent proven payments supplied by
+    values are liabilities. Advances represent effective due and recorded payments supplied by
     the caller. Corrections are signed account adjustments applied after the
     direction-specific sign conversion.
     """

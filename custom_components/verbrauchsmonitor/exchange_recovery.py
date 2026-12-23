@@ -29,8 +29,15 @@ async def async_recover_exchanges(hass, entry):
     changes raise an error so inconsistent readings cannot be collected.
     """
     from .database import (exchange_intents, exchange_recovery_action,
-                           apply_exchange_intent, finish_exchange_intent)
+                           apply_exchange_intent, finish_exchange_intent,
+                           purged_contract_ids, purge_recovery_options, ensure_upgrade_ready)
     async with exchange_lock(hass, entry.entry_id):
+        await async_database_job(hass, ensure_upgrade_ready, hass)
+        ids = await async_database_job(hass, purged_contract_ids, hass, entry.entry_id)
+        if ids:
+            recovered = purge_recovery_options(entry.options, ids)
+            if recovered != dict(entry.options):
+                hass.config_entries.async_update_entry(entry, options=recovered)
         intents = await async_database_job(hass, exchange_intents, hass, entry.entry_id)
         for intent in intents:
             action = exchange_recovery_action(entry.options, intent)
