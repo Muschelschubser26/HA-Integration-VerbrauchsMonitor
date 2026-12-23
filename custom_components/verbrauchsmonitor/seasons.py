@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import math
+from functools import lru_cache
 
 # JDE0 polynomial coefficients for March equinox, June solstice,
 # September equinox and December solstice (Meeus, years 1000–3000).
@@ -39,6 +40,38 @@ def _julian_day_to_utc(julian_day: float) -> datetime:
     return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(days=unix_days)
 
 
+def _tt_offset(year,month):
+    """Approximate TT−UTC; modern known leap-second era uses TAI+32.184s.
+
+    For future/historical years use the standard polynomial approximation to
+    delta-T. A civil-time approximation, not an observatory ephemeris.
+    """
+    if 2017 <= year <= 2026:
+        return 69.184
+    y=year+(month-.5)/12
+    t=y-2000
+    if 2005<=y<2050:
+        return 62.92+0.32217*t+0.005589*t*t
+    if 1986<=y<2005:
+        return 63.86+0.3345*t-0.060374*t*t+0.0017275*t**3+0.000651814*t**4+0.00002373599*t**5
+    if 2050<=y<2150:
+        return -20+32*((y-1820)/100)**2-0.5628*(2150-y)
+    if 1900<=y<1920:
+        t=y-1900
+        return -2.79+1.494119*t-0.0598939*t*t+0.0061966*t**3-0.000197*t**4
+    if 1920<=y<1941:
+        t=y-1920
+        return 21.20+0.84493*t-0.076100*t*t+0.0020936*t**3
+    if 1941<=y<1961:
+        t=y-1950
+        return 29.07+0.407*t-t*t/233+t**3/2547
+    if 1961<=y<1986:
+        t=y-1975
+        return 45.45+1.067*t-t*t/260-t**3/718
+    return -20+32*((y-1820)/100)**2
+
+
+@lru_cache(maxsize=32)
 def _season_event(year: int, event_index: int) -> datetime:
     """Return one astronomical season boundary as a UTC datetime."""
     if not 1000 <= year <= 3000:
@@ -50,7 +83,7 @@ def _season_event(year: int, event_index: int) -> datetime:
     w = math.radians(35999.373 * t - 2.47)
     delta_lambda = 1 + 0.0334 * math.cos(w) + 0.0007 * math.cos(2 * w)
     s = sum(a * math.cos(math.radians(b + c_ * t)) for a, b, c_ in _PERIODIC_TERMS)
-    return _julian_day_to_utc(jde0 + (0.00001 * s) / delta_lambda)
+    return _julian_day_to_utc(jde0 + (0.00001 * s) / delta_lambda) - timedelta(seconds=_tt_offset(year,(3,6,9,12)[event_index]))
 
 
 def astronomical_season(now: datetime, latitude: float) -> str:
@@ -71,7 +104,7 @@ def astronomical_season(now: datetime, latitude: float) -> str:
         if 1000 <= year <= 3000:
             for index, season in enumerate(("spring", "summer", "autumn", "winter")):
                 events.append((_season_event(year, index), season))
-    north_season = max((item for item in events if item[0] <= instant), key=lambda item: item[0])[1]
+    north_season = max((item for item in events if item[0] <= instant), key=lambda item: item[0], default=(instant,"winter"))[1]
     if float(latitude) >= 0:
         return north_season
     return {"spring": "autumn", "summer": "winter", "autumn": "spring", "winter": "summer"}[north_season]
@@ -88,3 +121,10 @@ def current_ha_season(hass, now: datetime) -> str:
     if not -180 <= float(longitude) <= 180:
         raise ValueError("Home Assistant longitude is invalid")
     return astronomical_season(now, float(latitude))
+
+
+def next_season_event(now):
+    """Return one upcoming UTC boundary, with no periodic polling."""
+    instant=now.astimezone(timezone.utc)
+    return min((event for year in (instant.year,instant.year+1) if 1000<=year<=3000
+                for i in range(4) if (event:=_season_event(year,i))>instant), default=None)

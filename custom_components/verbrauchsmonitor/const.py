@@ -3,6 +3,9 @@ from typing import Final
 
 DOMAIN: Final = "verbrauchsmonitor"
 PLATFORMS: Final = ["sensor"]
+# Persisted config schema, deliberately independent of integration releases.
+CONFIG_ENTRY_VERSION: Final = 2
+CONFIG_ENTRY_MINOR_VERSION: Final = 1
 
 CONF_METER_NAME: Final = "meter_name"
 CONF_METER_NUMBER: Final = "meter_number"
@@ -33,10 +36,10 @@ CONF_BILLING_END: Final = "billing_end"
 
 CARD_URL: Final = "/verbrauchsmonitor/verbrauchsmonitor-card.js"
 CARD_FILENAME: Final = "verbrauchsmonitor-card.js"
-RELEASE_VERSION: Final = "0.1.1"
+RELEASE_VERSION: Final = "0.1.2"
 RELEASE_STAGE: Final = "Prod"
-RELEASE_REVISION: Final = "R0258"
-INTEGRATION_VERSION: Final = "0.1.1-r0258"
+RELEASE_REVISION: Final = "R0295"
+INTEGRATION_VERSION: Final = "0.1.2-r0295"
 
 ROLE_CONFIG: Final = {
     CONF_CONSUMPTION_ENTITY: ("consumption_counter", "Verbrauch Zählerstand", "mdi:counter"),

@@ -1,3 +1,300 @@
+## 0.1.2 – Prod – R0295 (23.12.2026)
+
+- Manuelle, pauschale Release-Sperren und die vier statischen Freigabekennzeichen entfernt; tatsächliche Regressionsergebnisse, HACS, Hassfest, Frontend, Dokumentation und Archivprüfung bleiben verpflichtend.
+- Git-Historienprüfung als separaten manuell startbaren Wartungsworkflow eingerichtet; die aktuelle Nutzlast wird vor dem Tag im Branch und nach dem Build des Releases automatisch geprüft.
+- Uploadgruppen, ZIP-Inhalte, technische Version und DE/EN-Handbücher konsistent auf R0295 aktualisiert. Keine Änderung der Berechnungslogik, Datenbank oder freigegebenen Layouts durch diese Prozesskorrektur.
+- Entwicklungsrichtlinien: Praxisprüfung durch den Anwender ist die abschließende fachliche Freigabe, keine zusätzlichen Freigabeschalter. Ausschließlich Beta und Prod; kumulative Migrationen einschließlich mindestens 24 übersprungener Releases bleiben verbindlich.
+
+## 0.1.2 – Prod – R0294 (23.12.2026)
+
+- Finanzielle Ergebnisse bei ungeklärter Zuordnung sperren, Messwerte weiter anzeigen. Zahlungen bleiben erfasst.
+- Eindeutige physische Buchungszuordnung und cent-erhaltende Aufteilung ergänzen, widersprüchliche Registeridentitäten abweisen.
+- Fiktive Referenzdaten, datenschutzorientierte Archivprüfung einschließlich Bildmetadaten und Git-Historien-Prüfschritt.
+- Arbeitsstand; öffentliche Freigabesperren bleiben bestehen.
+
+## 0.1.2 – Prod – R0293 (22.12.2026)
+
+- PDF-Seitennavigation, einheitliche Tabellenkoordinaten (Layout 7), unveränderte Altarchive.
+- Explizite Tarifauswahl ohne Vorbelegung und stabile native Formularzeilen.
+- Abschnittsweises Laden der Messwert-Tagesübersicht mit sitzungsbezogenem Lesecache.
+- Prod-Praxistestkandidat; öffentliche Freigabesperren bleiben bestehen.
+
+## 0.1.2 – R0292 (22.12.2026, Prod-Praxistestkandidat)
+
+- Neue Struktur für Stromzähler; Gas und Wasser sind ausschließlich als interne, deaktivierte Medienparameter vorbereitet.
+- Neue PDF-Layoutversion für Abrechnungen mit getrennten Kopfblöcken und durchgehenden Tabellenlinien. Ältere Archivversionen bleiben unverändert.
+- Datumsbereich bei automatischen Zählerstandsbelegen; bei mehrtägiger Auswahl Tagesübersicht statt Stundenfilter. Tarifabschnitte werden mit langem Datum bezeichnet.
+- Jahreszeitenwechsel wird zum astronomischen Stichtag ohne Prognoseneuberechnung angezeigt.
+- Eindeutige Texteingabe zur endgültigen Vertragslöschung ohne zusätzliche Checkbox.
+
+
+## 0.1.2-beta.32 – R0291 (21.12.2026)
+
+- Tarifkorrekturen mit Netto-/Brutto-Eingabe und historischem Mehrwertsteuersatz; ausschließlich gezielt ausgewählte Zeitabschnitte.
+- Vertragsvorbereitung entfernt; Vertragsdaten bestimmen die Gültigkeit. Auswahl von Vorlage und Tarifkorrektur ohne vorausgewählten Vertrag.
+- Kompakte Vertragsdialoge und überarbeitete Rücksetzungshistorie.
+- Neue PDF-Abrechnungen mit Verbrauchs-/Einspeisestelle statt Empfänger, gruppierten Kosten, Grundpreis vor Arbeitspreis und Nett-/Brutto-Kennzeichnung. Originale älterer Layoutversionen bleiben reproduzierbar.
+- Abgeleitete Tagesprofile nutzen belegte vollständige Tage und gewichten historische Monats- und Jahreszeitenwerte. Keine Änderung der Buchungen, Referenzstände oder Originalabrechnungen.
+
+
+## 0.1.2-beta.31 – R0290 (interner Beta-Teststand)
+
+- Zusammengehörende Zählerstände, Abrechnungsmengen, Kosten und Kontostände werden als gemeinsamer Backend-Schnappschuss angezeigt; normale Messwertänderungen im Fünf-Sekunden-Takt, Zeitkosten bei Stillstand im 60-Sekunden-Takt.
+- Zeitraumwerte öffnen das native Home-Assistant-Entitätsfenster. Keine eigene Detailansicht.
+- Tägliche Prognosen berücksichtigen vergleichbare abgeschlossene Abrechnungszeiträume und belegte Prognoseabweichungen; die Abschlagsempfehlung verwendet aktuelle Vertragsdaten und historische Zahlungen als Vergleich.
+- Rückwirkende Preiskorrektur mit Auswahl einheitlicher Zeitabschnitte, Preisarten, optionaler Übernahme in die laufenden Vertragswerte, historischer Nachvollziehbarkeit und sicherer Ablehnung fehlender Stichtagsnachweise.
+- Vertragskopie auf Grundlage vorhandener Vertragskonfiguration. Eindeutige deutsche IDs; keine Duplizierung von Zahlungen oder aktiver Zählerzuordnung.
+- Verbindliche Richtlinien für Ressourcenschonung, Langzeitmigrationen und Beta-/Prod-Pakete aktualisiert.
+
+- Standardregression: 3.281 bestanden, 0 fehlgeschlagen, 28 Browserfälle ausgelassen; 57 Langzeitmigrationstests enthalten. Offline-Ersatzläufer mit HA-Stubs, echter SQLite und Node. Kein regulärer pytest-/HAOS-/Chromium-Lauf. Details: RELEASE_R0290.md.
+
+## 0.1.2-beta.30 – R0289 (interner Beta-Teststand)
+
+- Aktueller Zählerstand hat Vorrang: direkte Kartenanzeige, auch während Kontostand und andere Berechnungen warten.
+- Zeitraummengen einschließlich laufender Abrechnung bei Veränderungen regulär alle fünf Sekunden; Kontostand und Kosten nach frühestens 60 Sekunden. Tageswechsel und Korrekturen bleiben eigene Auslöser.
+- Abrechnungsmenge aus derselben belegbasierten Backendlogik, ohne Geldbeträge oder Abschlagsbuchungen zu berechnen. Keine neue Entität und keine Schemaänderung.
+- Abschlagsempfehlung zum geplanten Termin anhand des dann aktuellen Standes, mit gespeicherter Prognosehistorie. Die tägliche Prognose bleibt unverändert.
+- Geänderte normale Perioden-Checkpoints bei unabhängiger Originalerfassung gebündelt; Originalbelege bleiben erhalten.
+
+## 0.1.2-beta.29 – R0288 (interner Beta-Teststand)
+
+- Zählerstand und Leistung bei Änderungen je Messrichtung frühestens alle fünf Sekunden aktualisieren. Der letzte vorgemerkte Wert wird auch ohne weitere Meldung übernommen.
+- Tageswerte mit 30 Sekunden und längere Zeiträume mit 60 Sekunden Mindestabstand veröffentlichen. Die unabhängige Messwerterfassung bleibt aktiv.
+- Kontostände bei normalen Änderungen nach frühestens fünf Minuten berechnen. Zeitabhängige Grundpreise, Tageswechsel und Korrekturen bleiben berücksichtigt.
+- Identische Messwerte lösen keine reguläre Neuberechnung aus. Nächtliche Einspeisung bleibt möglich.
+
+## 0.1.2-beta.28 – R0287 (interner Beta-Teststand)
+
+- Historische Abrechnungen: Leeres Archiv öffnet die Erfassung; vorhandene Originale öffnen das native Untermenü mit Erfassen, Bearbeiten und Löschen. Keine Aktions-Dropdown-Auswahl. Nach Speichern direkte Rückkehr zur Verwaltung, nach Löschen des letzten Originals zum übergeordneten Menü. Historische Datensätze, ursprüngliche Vertragsnachweise, Revisionen und Zahlungen bleiben erhalten. Mehrere Originale desselben Zeitraums mit unterschiedlichen Angaben zulässig; exakte Duplikate und veraltete Bearbeitungen werden abgelehnt. Auswahl und Löschbestätigung bleiben explizit.
+- Einheitliche Abstände für zusammengehörende Auswahloptionen (16 CSS-px) und getrennte Themenblöcke (30 CSS-px) auf den tatsächlichen nativen Formularzeilen, einschließlich nativer Wrapper und dynamisch ausgeblendeter Eingaben. Freigegebene Preisformulare und bisherige native Menü-Zeilen bleiben erhalten.
+- Frontend-Modulimporte übernehmen den aktuellen Release-Parameter des registrierten Einstiegspunkts; die frühere feste Referenz auf R0284 konnte einen veralteten Dialogadapter trotz neuem Integrationsstand ausliefern. Auch PDF.js und sein Worker erhalten denselben Versionsparameter.
+- Standard-Regressionen für normale Test-ZIPs; zusätzliche Regressionen mit Voluptuous/Probatio und sonstige erweiterte GitHub-Prüfungen nur nach ausdrücklicher vorheriger Zustimmung. Keine Änderung der persistierenden Datenbankschemata, Langzeitmigration oder Zahlungsregel.
+
+- Lokale Standardabnahme: 3.249 bestanden, 0 fehlgeschlagen, 28 Browserfälle ausgelassen (280 Testmodule, Ersatz-Testläufer mit HA-Stubs). 57 Langzeitmigrationsfälle enthalten. Kein regulärer pytest-, Chromium- oder realer HAOS-Lauf. Siehe RELEASE_R0287.md und tests/Protokolle.zip.
+
+## 0.1.2-beta.27 – R0286 (interner Beta-Teststand)
+
+- Abrechnungsmenü auf drei native Einträge reduziert: Aktuelle Abrechnungen, Historische Abrechnungen und Jahresabrechnungen. Drei aktuelle und fünf jährliche Verwaltungsfunktionen in Untermenüs gruppiert. Jahresabrechnungsbezogene Registerkorrektur eindeutig benannt; Rücknavigation und automatische PDF-Öffnung angepasst. Fachlogik und bestehende Schutzregeln unverändert. Prüfstand: 201 gezielte Regressionstestfälle (lokaler Testläufer mit HA-Stubs, SQLite und JavaScript-Prüfungen) bestanden, darunter Gruppennavigation, Archiv-/PDF-Erstellung, Storno/Wiederöffnung und Registerkorrekturen. Vollständiger pytest-Lauf, Chromium-/HAOS-Prüfung ausstehend.
+
+- Historische Abrechnungen: Bei leerem Originalarchiv direkt zur Erfassung; sonst nur verfügbare Verwaltungsaktionen. Nach Speichern zurück zur Aktionsauswahl, nach Löschen des letzten Originals zurück zu Abrechnungen. Keine erneute Anzeige einer abgeschlossenen Schreibmaske bei Zurück; DE/EN-Hilfe und Beschreibung angepasst. Prüfstand: 35 gezielte Fälle einschließlich Navigation, DE/EN, echter SQLite und synthetischem Lesefehler bestanden (Test-Stubs; vollständiger pytest- und realer HA-Lauf ausstehend).
+
+- Einheitliche Formlogik zur Abrechnungsdauer: bei festen Stichtagen zentral berechnete schreibgeschützte Monatsanzeige, sonst reguläre bearbeitbare Laufzeit; Vertragsassistenten, historische Zeiträume und Zwischenabrechnungs-Stichtage. Regulären Zeitplan und gespeicherte Abrechnungen nicht durch Restmonate ersetzen. Korrigierte Schritt-1-Feldreihenfolge und Beschriftung; kompakte Auswahl der vier Rücksetzbereiche. Prüfstand: 29 gezielte Python-/JavaScript-Regressionsfälle (lokaler Testläufer mit HA-Stubs) bestanden; Rücksetzungshistorie-DOM ebenfalls bestanden. Vollständiger pytest-Lauf, Chromium-Geometrie und HAOS-Laufzeit noch nicht verifiziert.
+- Rücksetzungshistorie: breiter, viewportabhängiger Dialog mit vollständigen Spalten und ohne horizontales Scrollen; sehr schmale Ansichten wechseln auf beschriftete Wertzeilen. Native Breitenwerte beim Verlassen wiederherstellen; Daten und Status unverändert. JavaScript-DOM-Regression bestanden; Browser-Geometrie- und reale HA-Prüfung ausstehend (lokales Chromium-Programm fehlt).
+- Zustandsveröffentlichungen der Wochen-, Monats- und Jahreswerte bei schnellen normalen Messfolgen zusammenfassen (10 s Mindestabstand, erster und letzter Wert). Unveränderte numerische Messwerte lösen keine identischen Zeitraum-Snapshot-Schreibaufträge aus. Originalmesswerterfassung und geänderte persistente Snapshots unverändert; Periodenwechsel, bestätigte physische Wechsel und registerbezogene Invalidierungen sofort. Auslöser war eine einzelne HA-Core-Zeitwarnung beim Wochenverbrauch (2,347 s); genaue Ursache und reale Wirkung noch nicht nachgewiesen. Keine Protokollfilterung.
+
+- Gesamtabnahme lokal: 3.246 bestandene Fälle in 279 Testmodulen mit Ersatz-Testläufer; keine fehlgeschlagenen Fälle, 27 Chromium-Fälle ausgelassen. Python-/JavaScript-Syntax, JSON, DE/EN-Parität, PDF- und Archivprüfungen. Kein vollständiger pytest-, Browser-, CI- oder HAOS-Lauf. Siehe RELEASE_R0286.md und tests/Protokolle.zip.
+
+## 0.1.2-beta.26 – R0285 (interner Beta-Teststand)
+
+- Private Laufzeitdateien unter `custom_components/verbrauchsmonitor/data/`; automatische verifizierte Pfadmigration. Hauptdatenbank und zugehörige SQLite-Seitendateien bleiben unter /config. HACS erhält das data-Verzeichnis; keine privaten Dateien in Release-Archiven.
+- Jahresprognosen frühestens eine Stunde nach Start, täglich ab 00:05, bei verpassten Terminen, fehlenden, ungültigen oder mehr als 25 Stunden alten Ergebnissen, sowie bei relevanten Änderungen. Gültige bestehende Ergebnisse werden nach Neustart wiederhergestellt.
+- Ein gemeinsamer Prognose-/Empfehlungs-/Lern-Worker mit mindestens fünf Minuten Startabstand; Verbrauch vor Einspeisung. Tägliche Empfehlung frühestens 00:35, intern centgenau, Anzeige volle Euro, keine Fünf-Euro-Schwelle. Interner Stundenlernzyklus ohne weitere finanzielle Veröffentlichung.
+- Initiale Kontostände je logischem Zähler getrennt von der Startwarteschlange, ab 15 Sekunden und mit mindestens zehn Sekunden Startabstand. Vollständige reguläre Integritätsprüfung frühestens fünf Minuten nach Start; laufende Belegsicherung und Wiederholung bleiben unmittelbar möglich.
+- Timing-Diagnosen nur auf DEBUG, tatsächliche Fehler weiterhin sichtbar. Quellenzuordnungsfenster und lokale Historienauswertung optimiert, exakter versionierter Kalibrierungscache.
+- Ausschließlich Beta und Prod, dauerhafte kumulative Updates auch bei mindestens 24 ausgelassenen Releases. Zahlungen und erhaltene Abschläge ohne zusätzliche Zahlungsfreigabe. Keine Änderung der fachlichen Abrechnungs- und Zahlungsergebnisse durch die neue zeitliche Entkopplung beabsichtigt.
+- Öffentliche Freigabe weiterhin gesperrt; Nachweise und Grenzen in RELEASE_R0285.md.
+
+## 0.1.2-beta.25 – R0284 (interner Beta-Teststand)
+
+- Historische Abrechnungen: zusätzliche, versioniert gespeicherte Plausibilitätshinweise (Zählerstandsdifferenz und Netto/Brutto/Steuer). Keine Änderung der Originalwerte.
+- Statischer, lokaler DE/EN-Hilfekatalog ohne dynamische Formatvariablen; Fix für fehlenden current_advance und weitere gleichartige Platzhalter.
+- Messquellenwarnung nach 60 Sekunden; Lücken weiterhin sofort intern erfasst. Quellenbezeichnungen statt UUIDs.
+- Technische IDs in historischen Reparaturdialogen entfernt; Buchungsinformationen in Bestätigungsdialogen gegliedert.
+
+- Weitere ersetzte Menüs geprüft: veraltete Zählertausch-Menüübersetzungen entfernt; die interne Kompatibilitätsroute öffnet weiterhin direkt die Zählerverwaltung. Automatische Abrechnung bleibt aus der Menüliste entfernt. Browserprüfung auf kurzzeitiges Einfügen, Entfernen oder Ausblenden von Menüzeilen erweitert.
+
+- Alte Rückkehr-Menüeinträge aus allen nativen Menüdefinitionen und DE/EN-Menüübersetzungen entfernt. Zurück ausschließlich über den Footer; kein nachträgliches Ausblenden von Menüzeilen. Einheitliches Abrechnungsmenü auch nach Archivierung.
+- Navigationstests für alle sieben nativen Menüarten einschließlich Rückkehrpfaden und Chromium-DOM-Fixture ergänzt; vollständige HA-Abnahme weiterhin ausstehend. Prüfstatus siehe RELEASE_R0284.md.
+
+## 0.1.2-beta.24 – R0283 (interner Beta-Teststand)
+
+- Dokumentarische historische Abrechnungen: Pflichtfelder Vertrag und Zeitraum, optionale Originalwerte, Revisionen, getrennt von laufenden Buchungen, PDF und Löschsicherung.
+- Serviceort, versioniertes PDF-Raster und Disclaimer, Blätterfunktion in der Archivvorschau, Speicher-/Schließen-Reihenfolge.
+- Vertragszuordnungen vorprüfen, Fehlermeldungen mit Rückweg; logische Bereichsänderung in zwei Eingabeschritten. Datum und Uhrzeit beim physischen Wechsel getrennt; Standard 08:00 Uhr.
+- Kontext-Hilfe für native Dialoge und überarbeitete Kurzkapitel der Bedienungsanleitungen; Messwertanzahl auch bei nur einer Seite; verständliche Buchungslabels ohne interne ID.
+- Verbindliche Beta/Prod-Regeln und Einschränkungen siehe RELEASE_R0283.md.
+
+- Abrechnungszeitraum und verifizierte Anfangsstände entkoppelt: neuer Kalenderzeitraum auch bei ausstehendem Abschluss sichtbar, keine ungesicherten Salden/Prognosen. Persistente Vorwarnungen 30/7/1 Tage, sofortige Abschlussmeldung, tägliche und ereignisbezogene Wiederprüfung statt endgültigem Stopp bei fehlenden Angaben. Stichtagsbezogene Preisanzeige und 25-jährige Abschlussregression mit SQLite.
+
+- Eigenes Originalmesswertarchiv für automatische Prognosehistorie und belegte stündliche Lernwerte; Recorder bleibt optionale Altdatenquelle. Offene optionale Recorder-Wiederholungen blockieren eine mit vollständigen lokalen Grenzbelegen reproduzierbare Abrechnung nicht mehr. Fehler beim Lesen lokaler Grenzbelege werden nicht durch fremde Daten verdeckt.
+- JSON-Export und manuelle SQLite-Sicherung enthalten auch beim Sicherungsbeginn dauerhaft quittierte Eingangsmesswerte; keine Änderung der laufenden Eingangswarteschlange. Verifizierte, dauerhaft publizierte Sicherungen und atomare JSON-Dateiexporte. Erweiterte Wiederherstellungsregressionen; reale HA-/Supervisor-Abnahme noch ausstehend.
+- Weitere kumulierte Zukunftsabsicherung siehe `docs/ARBEITSSTAND_NACH_R0282.md`. Keine Prod-Freigabe.
+
+## 0.1.2-beta.23 – R0282 (interner Beta-Teststand)
+
+- Periodenübergreifende Konsistenzprüfung wirksamer archivierter Überlaufnachweise. Historische Registerereignisse und belegte Rohwerte separat im Messjournal dokumentierbar (DE/EN-Dialog, versionierte Korrektur/Widerruf, exakte historische Energie, Konfliktkennzeichnung, atomare Speicherung). Automatische Erfassung beobachteter Rückgänge, operative Auswertung bestätigter Registerepochen in unterstützten Zeitraum- und Kontostandsberechnungen, gemeinsame Vorschau und atomare Journal-/Archivkorrektur. Neue reproduzierbare Archive frieren bestätigte Registerbelege ein und prüfen diese beim Commit erneut. Nicht belegte Rückgänge und nicht reproduzierbare Fälle bleiben gesperrt; vollständige Prognose-/Mehrinstallationsunterstützung offen.
+
+- Belegte historische physische Registerresets und Überläufe: versionierte Ergänzung, Ersetzung und Widerruf von Nachweisen, atomare Mehrarchivkorrektur, reproduzierbare logische und physische Teilarchive sowie datierte Zuordnungsfenster, DE/EN-Assistent und Bericht. Unveränderte Originale und Live-Journale. Nicht rekonstruierbare und nicht gemeinsam korrigierbare Archive bleiben gesperrt.
+- Messwertlisten und Korrekturauswahl paginiert (200 je Seite, keine Gesamtkappung); feste 120-Zeichen-Grenze in Topologiepfaden entfernt.
+- Separater Einspeisegrundpreis, entkoppelte Abrechnungssnapshots und vollständige Zeitraum-Reset-Historie.
+- Gemeinsame Reparatur unabhängiger Register-ID-Kollisionen, belegte aktive Messjournal-Neuidentifikation mit eingefrorenem Original und Weiterleitung.
+- Widersprüchliche innere Archivgrenzen in vollständigen Mehrperioden-Abrechnungen, auch vertragsübergreifend und bei nachgewiesenen internen physischen Wechseln.
+- Gemeinsame belegte Neuordnung mehrerer Zahlungen, unveränderte Originalarchive; native DE/EN-Dialoge.
+- Künstliche Monats-/Betrags-/Nachweisgrenzen teilweise entfernt; verbindliche Regressionen erweitert. Details und verbleibende Fachgrenzen: `ARBEITSSTAND_NACH_R0281.md` im Entwicklungs-Dokumentationsverzeichnis.
+- Interner Beta-Teststand, keine Prod-Freigabe.
+
+## 0.1.2-beta.22 – R0281 (interner Beta-Teststand)
+
+- Kumulierte historische Korrekturen der Arbeitsstände 01–08, einschließlich Registerkonflikten, datierter Vertragszuordnungen und Korrekturabrechnungen.
+- Belegte äußere Datumsgrenze und isolierter Vertragsperiodenplan gemeinsam korrigierbar; alte Transaktionsabsichten bleiben lesbar.
+- DE/EN-Anleitungen: vier praxisorientierte Hauptkapitel, jeweils automatische und manuelle Ablesung. Langzeitmigrationen erweitert geprüft; ausschließlich Beta und Prod, Zahlungsregel unverändert.
+- Keine Prod-Freigabe; verbleibende Fachgrenzen im Prüfbericht.
+
+## 0.1.2-beta.21 – R0280 (interner Beta-Teststand)
+
+- Jahresabschluss und Wiederanlauf nach unterbrochenen Wechseln; gleichzeitige Zähler-/Vertragswechsel mit belegten Grenzen. Physische Aufteilung/Zusammenführung bei erhaltenen logischen Registern sowie Erfassungsartwechsel.
+- Nachträgliche belegte Grenzkorrekturen, mehrjährige Prognosehistorie, Berlin als Ersatzstandort; zusätzliche Cent-Paritätsprüfungen und historische Zahlungszuordnung.
+- Stabile historische Messwertauswahl, lokalisierte Beschriftungen, explizite Bestätigungen, Archivieren getrennt von Löschen; Kartenkennzeichnung der Erfassungsart und kompakter Kopfbereich. Kalendererweiterung für kompatible HA-Datumsdialoge.
+- Langzeitmigrationen erhalten; ausschließlich Beta und Prod. Unklare historische Zuordnungen und logische Registeraufteilungen bleiben gesperrt. Keine Prod-Freigabe. [Änderungen](RELEASE_NOTES.md).
+
+## 0.1.2-beta.20 – R0279 (interner Beta-Teststand)
+
+- PDF-Layoutversion 3: adaptive Spalten bei gleicher Schriftgröße, alte Layoutversionen unverändert.
+- Archivdialoge: neueste Abrechnung zuerst, explizite Auswahl, lokalisierte Datumsangaben. Letzter Zählerstandsdialog mit „Fertigstellen“.
+- Gespeicherte Zählerstandseingaben, Korrekturen und Löschungen: Bestätigung führt zum Hauptmenü, abgeschlossene Navigationshistorie wird verworfen.
+- Keine neue Datenbankschemaversion; Beta/Prod und Zahlungsregel unverändert. [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0279.md`).
+
+## 0.1.2-beta.19 – R0278 (interner Beta-Teststand)
+
+- Physische Teilabrechnung auch bei datierten Vertragsfenstern mit Wechselkette und eindeutig belegten physischen Identitäten; kein Schätzen bei unklaren Buchungszuordnungen.
+- 84 zusätzliche verpflichtende Stichtags-/Erfassungsartregressionen mit unabhängigen Sollwerten, kombiniertem Steuer-, Zahlungs- und Zeitgrenzenraster sowie DE/EN-Karten-/PDF-Prüfung; Release-Gate erweitert.
+
+- Gemeinsamer finanzieller Stichtag für manuelle und automatische Messwerte; anteiliger Grundpreis auch innerhalb des laufenden Tages, mit Zeitzonen- und Schaltjahrbehandlung. Stichtag in neuen aktuellen Zwischenabrechnungen eingefroren; historische Originale unverändert.
+- Prognose-Restgrundpreis und Monatsdurchschnitt auf dieselbe Zeitbasis abgestimmt. Hinweis bei älterer Messung bezeichnet den letzten Zählerstand statt den finanziellen Stichtag.
+- Verpflichtende Regressionen zur Erfassungsart- und Stichtagsparität; Veröffentlichungssperre bleibt aktiv.
+
+## 0.1.2-beta.18 – R0277 (gesperrter Beta-Arbeitsstand)
+
+- Selektive Zwischen- und Jahresabrechnungen mit eingefrorener Auswahl. Physische Wechselketten: geprüfte Teilbeträge, Cent-Erhaltung und Sperre bei uneindeutiger Zuordnung.
+- Neue PDF-Tabellen mit einheitlicher Schriftgröße und Umbruch. Historische Originale bleiben unverändert.
+- Nur Beta und Prod; direkte Langzeitupdates ohne Zwischeninstallationen. Datenschutz und Karten-/Abrechnungsparität sind Pflichtprüfungen.
+
+## 0.1.2-beta.17 – R0276 (Beta-Teststand)
+
+- Abrechnung: ungeklärte historische Buchungen gesondert kennzeichnen, nicht zum vorläufigen Saldo addieren. Keine automatische Löschung oder Gleichsetzung eigenständiger Buchungs-IDs. Jahresabrechnung bei fehlender Zuordnung blockieren.
+- Tariflicher Grundpreis pro physischem Verbrauchszähler, auch bei gemeinsamen Abschlagsplänen; detaillierte Ausweisung nach physischer Installation und Tarifzeitraum. Wechsel ohne Doppelberechnung.
+- Getrennte Verbrauchs-/Einspeise-PDFs mit stabilen Dokumentidentitäten, Umschaltung und Einzel-Download in einer gemeinsamen Archivansicht. Gemeinsamer atomarer Archivdatensatz und Lebenszyklus; alte Originale unverändert.
+- Vertragstestmatrix 1/2/10/100 Zähler, Zahlungen, Tarifwechsel und Migrationen. Beta und Prod, keine Dev-Stufe. [Änderungen](RELEASE_NOTES.md).
+
+## 0.1.2-beta.16 – R0275 (Beta-Teststand)
+
+- Gemeinsamer Einrichtungsdialog mit initialer Wahl der automatischen/manuellen Zählerablesung, richtungsbezogenem Umschalten, sichtbarkeitsabhängigen Entitätsfeldern und Pflicht-Zählernummer für neue Zähler. Ausgeblendete Entitäten werden beim Speichern manueller Richtungen ignoriert. Vorhandene Installationen bleiben unverändert.
+- Zählermenü neu geordnet; manuelle Lese-, Korrektur- und Löschdialoge auf tatsächlich vorhandene manuelle Beobachtungen eingeschränkt. Historische Zähler standardmäßig ausgeblendet, neueste zuerst einblendbar. Automatische Zeilen weiter über die belegte automatische Quelle und den gewählten Recorder-Zeitraum abgegrenzt.
+- Einheitliche Hinweise (fette Überschrift, je Meldung eine Zeile mit Bindestrich), aktuelle manuelle Ablesung mit tatsächlichem Ablesedatum, klarere Abrechnungsmenüs, hervorgehobene Datenbankoptimierungs-Rückmeldung. Scrollhinweis im gruppierten Aktionsmenü.
+- Gemeinsame saisonale Prognosemodelle für automatische und manuelle Quellen: Normierung auf die bereits durchlaufenen Kalenderzeiträume, belastbare Historie, chronologischer Modellvergleich, energiegewichtete künftige Preise. Keine Änderung der Zahlungsregel, historischen Archive oder Datenbankschemata.
+- Ausschließlich Beta und Prod; kumulative Langzeitmigrationen bleiben bestehen. Reale HA-Abnahme und verbleibende Fachvarianten siehe `RELEASE_R0275.md`.
+
+## 0.1.2-beta.15 – R0274 (Beta-Teststand)
+
+- Abrechnungsdiagnose unterscheidet fehlende Pflichtfelder, Quellenausfall, ungültige Messwerte, Zuordnungskonflikte und interne Berechnungsfehler. Ältere manuelle Messwerte können als datierter Abrechnungsstand angezeigt werden, nicht als aktueller Sensorwert.
+- Monatsdurchschnitt (Energie plus anteiliger Grundpreis, ohne Buchungen), Zeitfortschritt, Zahlungssumme, Grundpreis und Leistungsdarstellung zentral im Backend; keine fachliche Ersatzberechnung in der Karte. Bestehendes Layout bis auf dezenten Hinweis unverändert.
+- Beta/Prod und Langzeitmigration unverändert. Historische Abrechnungen unverändert.
+
+## 0.1.2-beta.14 – R0273 (Beta-Teststand)
+
+- Langzeit-Updates: lückenlose versionsbasierte Migrationen unabhängig von Release-Sprüngen, transaktionssicherer SQLite-Backfill, geprüfte unveränderliche Migrationssicherungen, atomare Legacy-JSON-Übernahme und Schutz vor unbekannten Schemata. Konfigurations- und Historienerhalt bei direkten Altversions-Updates. Neue Regressionstests und verbindliche langfristige Migrationsrichtlinie; keine Schema- oder Layoutänderung.
+
+- Zusätzliche Absicherung: SQLite verhindert Transaktionsabschluss, manuelle Versionsmarker und Datenbankwechsel innerhalb eines Migrationsschritts. Fehlende Hauptdatenbank bei vorhandener Sicherung oder Journal blockiert den Start statt einen leeren Bestand anzulegen. Keine Änderung der Zahlungsregel oder des Dashboard-Layouts. [Release Notes](RELEASE_NOTES.md) · [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0273.md`).
+
+## 0.1.2-beta.13 – R0272 (Beta-Teststand)
+
+- Jahresabrechnungsarchiv: Stornieren, Wiederöffnen, eingeschränkte Ersatzabrechnung und Aufteilung an einem beliebigen inneren Stichtag bei vollständigen, eindeutigen physischen Messketten ohne datierte Zuordnungsfenster. Originale bleiben unverändert.
+- Abschläge nach eingefrorenen Fälligkeiten und tatsächlichen Buchungsdaten getrennt; Rundungsreste tarifbezogen und bei weiteren Teilungen nachvollziehbar. Automatische Anker-/Tariffortschreibung bei vollständiger aktiver Teilkette.
+- Buchungsdialog: datierte historische Zuordnungen prüfen; belegte Altverträge und stillgelegte Zähler zulassen. Buchungsänderungen und Löschungen dauerhaft mit Vorher-/Nachher-Snapshot protokollieren. Stale-Dialog-Schutz, idempotente Wiederholung, keine Wiederbelebung gelöschter Legacy-Buchungen, Import schützt das Änderungsprotokoll.
+- Bestehende Zahlungsregel unverändert: fällige Abschläge zählen automatisch; erfasste Buchungen ohne weitere Freigabe. Dashboard-Layout unverändert. DE/EN-Handbücher aktualisiert.
+- Nur Beta und Prod; keine vollständige Lebenszyklus- oder Prod-Freigabe. [Release Notes](RELEASE_NOTES.md) · [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0272.md`).
+
+## 0.1.2-beta.12 – R0271 (Beta-Teilstand)
+
+- „Ø im Monat:“ auch für Einspeisung; für beide Richtungen ausschließlich informativ, aus dem jeweiligen Abrechnungsbeginn und den bereits berechneten Beträgen. Keine Änderung der übrigen Kartenanordnung oder der Finanz-/Prognoseformeln.
+- Rückwirkende Zuordnungskorrektur: abweichender Abrechnungsbeginn mit eindeutigem historisiertem Anfangsstand; widerspruchsfreie dokumentierte physische Wechsel. Ursprüngliche Anfangsstände und physische Datensätze bleiben erhalten. Prüfung auch an der dauerhaften Transaktionsgrenze.
+- Fehlende oder widersprüchliche Grenzstände, abgeschlossene überlappende Jahresabrechnungen und nicht eindeutig zugeordnete Finanzdatensätze bleiben geschützt. Keine automatische Umbuchung. Gezahlte/erhaltene Zahlungen und fällige Abschläge weiterhin ohne Zusatzfreigabe.
+- Entwicklungsrichtlinien: ausschließlich Beta und Prod. Zweisprachige Bedienungsanleitungen aktualisiert.
+
+- [Release Notes](RELEASE_NOTES.md) · [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0271.md`).
+
+## 0.1.2-beta.11 – R0270 (Beta-Teilstand)
+
+- Zwei getrennte Aktionen im Zählermenü: falsche ursprüngliche Vertragszuordnung korrigieren und tatsächlichen Vertragswechsel mit Stichtag durchführen.
+- Bestehende Vertragszuordnung im normalen Zählereditor gesperrt; Backend- und Journalvalidierung verhindern alternative Änderungen an etablierten Zuordnungen. Neue Zähler und erstmalige Inbetriebnahme bisher unzugeordneter Richtungen bleiben möglich.
+- Richtungsbezogene Korrekturen bei eindeutiger ursprünglicher Zuordnung mit belegtem gleichen Abrechnungsbeginn; bei widersprüchlichen Buchungen, Grenzwerten oder historischer Zuordnung sicher abbrechen. Keine automatische Umbuchung.
+- Dauerhaft protokollierte Änderungen, Wiederanlauf über SQLite-Journal; archivierte Abrechnungen, acht Periodenwerte und geleistete Zahlungen bleiben erhalten. Fällige Abschläge zählen ohne Zusatzfreigabe.
+- Beide versionierten PDF-Bedienungsanleitungen aktualisiert. Dashboard unverändert.
+
+- [Release Notes](RELEASE_NOTES.md) · [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0270.md`).
+
+## 0.1.2-beta.10 – R0269 (Beta-Teilstand)
+
+- Zählermenü: vier Gruppen, direkter Zählertausch und bedarfsabhängige Zählertauschkorrektur; eigener Bereich für automatische und manuelle Beobachtungen.
+- Lokales Journal: belegbare historische automatische Werte anzeigen, korrigieren und nach Bestätigung löschen. HA-Rohdaten bleiben unverändert. Aktuelle Messwerte und geschützte Berechnungsgrenzen sind nicht frei editierbar.
+- Getrennte Unterdialoge, alte Werte als Referenz, erneute Prüfung vor Speicherung, präzisierter Hinweis zu Folgepreisen. Zweisprachige Bedienungsanleitungen aktualisiert.
+- Fällige Abschläge und erfasste Zahlungen bleiben ohne Zusatzfreigabe; archivierte Abrechnungen unverändert.
+
+- [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0269.md`).
+
+## 0.1.2-beta.9 – R0268 (Beta-Korrektur)
+
+- Zwischenabrechnung: nachweislich dem Vertrag und der Richtung zugeordnete historische Buchungen ohne rekonstruierbaren Zähler separat erfassen; Originalbuchung unverändert archivieren. Vorläufiger Saldo, keine erfundenen Messwerte. Fehlende Messhistorie blockiert weiterhin die endgültige Jahresabrechnung.
+- Möglicherweise überlappende gemeinsame Standardabschläge bei historischen Abschlagsbuchungen nicht zusätzlich im vorläufigen Vertragssaldo ansetzen. Eigenständige Zähler und explizite Buchungen bleiben unverändert.
+- Verbleibende Zeit im Saldenblock, 3 px oberhalb der Unterkante. Zeitfortschritt und Restanteil ergeben zusammen exakt 100,00 %. Aktualisierung auch bei manuellen Zählern ohne neue Messwerte.
+- Zweisprachige Bedienungsanleitungen, Regressionstests und technische Dokumentation aktualisiert.
+- [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0268.md`).
+
+## 0.1.2-beta.8 – R0267 (Beta-Teilstand)
+
+- Eigenständige logische Zähler unabhängig von manueller oder automatischer Quelle abrechnen; Konditionen gemeinsam nutzbar, Buchungen getrennt. Bestehende gemeinsame Abrechnungsgruppen bleiben unterstützt.
+- Eindeutig belegte historische Zähler-Snapshots für verwaiste Buchungszuordnungen berücksichtigen; bei fehlendem Nachweis mit genauer Diagnose abbrechen. Referenzierte Zähler nicht ungesichert löschen.
+- Folgetarife bei laufenden Verträgen synchron halten; neue Nullwerte nur mit Vertragsende. Preiswechsel zum Periodenbeginn, ohne historische Abrechnungen umzuschreiben.
+- Manuelle Zählerstandsverwaltung in DE/EN eindeutig beschriften. Dashboard-Layout unverändert.
+- Zweisprachige, versionierte PDF-Bedienungsanleitungen mit anklickbarem Inhaltsverzeichnis, Lesezeichen und Rücklinks.
+- [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0267.md`).
+
+## 0.1.2-beta.7 – R0266 (Beta-Korrektur)
+
+- Prognose: globalen Zeitimport auch bei manueller Erfassung verwenden; lokale Überschattung entfernt.
+- Vertragsweite Grundpreise und Standardabschläge: automatische Quellen haben bei gemeinsamem Vertrag Vorrang vor zusätzlichen manuellen Quellen. Explizite individuelle Abschläge bleiben ihrer Zuordnung treu. Unabhängige Altzähler ohne gemeinsame Vertrags-ID werden nicht zusammengefasst. Einheitliche Eigentümerwahl für Live-Abrechnung, Berichte und Vorschauen.
+- Bestehende Buchungen, Tarifhistorien, eingefrorene Abrechnungen und Kartenlayout bleiben unverändert. Keine zusätzliche Zahlungsbestätigung.
+
+## 0.1.2-beta.6 – R0265 (Beta-Teilstand)
+
+- Exakte Journalgrenzen auch bei automatischer Quelle und über bestätigte physische Wechsel hinweg berücksichtigen. Löschmarkierungen verhindern Wiederverwendung des gelöschten Grenzwertes.
+- Journalverwaltung auf bestätigte ausgetauschte Zähler mit eindeutigem Snapshot erweitert; alte und aktive Installation getrennt.
+- Manuelle Erfassungsart im bestehenden Bearbeitungsformular erhalten; Journalwerte nach Zählerwechsel gegen den physischen Anfangsstand statt gegen den alten Abrechnungsanfangsstand prüfen. Tatsächlicher Beobachtungszeitpunkt darf nicht durch einen späteren Veröffentlichungszeitpunkt ersetzt werden.
+- Nur Beta/Prod, fällige Abschläge und erfasste Zahlungen unverändert ohne Zusatzfreigabe. Layout unverändert bis auf die korrekte Auswahl der bestehenden manuellen Quelle im Bearbeitungsfeld.
+- [Änderungen](RELEASE_NOTES.md); [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0265.md`).
+
+## 0.1.2-beta.5 – R0264 (Beta-Teilstand)
+
+- Ausschließlich Beta und Prod; separaten Entwicklungsarchiv-Buildpfad entfernt. Regressionstestduplikate bereinigt, feste Sollwerte erhalten.
+- Zähler & Zählerstände: manuelle Zähleranlage ohne externe Quelle, persistente Journalerfassung/-anzeige/-korrektur/-löschung, native manuelle Quellen und exakte Zeitraum-/Abrechnungsgrenzen; dokumentierte manuelle PDF-Beobachtungen eingefroren. Quellenwechsel und physische Mehrfachwechsel weiterhin nicht fertig.
+- Folgetarife zentral vor Speicherung/Promotion/automatischer Abrechnung validiert, aktuelle Preise bei leerem Folgewert, Nullwerte gültig. Automatische Zahlungsregel unverändert.
+- Details, tatsächlich ausgeführte Prüfungen und offene Funktionen: `RELEASE_R0264.md` im Dokumentationsarchiv. Keine Prod-Freigabe.
+
+## 0.1.2-dev.1 – R0263 (nicht freigegebener Arbeitsstand)
+
+- Folgekorrekturen auf Basis der verfügbaren R0261 neu aufgebaut; Preise, Import, Abrechnungsdialog, archivierte Verträge und genehmigte Darstellungsänderungen.
+- Protokollgrundlage für manuelle/automatische Zählerstände und Topologieplanung ergänzt. Noch keine produktive Einbindung. Kein HACS-/Beta-Release.
+- [Änderungen](RELEASE_NOTES.md); [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0263.md`).
+
+## 0.1.2-beta.3 – R0261 (Beta)
+
+- Dashboard-Layout R0258 wiederhergestellt; fällige Abschläge und erfasste Zahlungen ohne Zusatzfreigabe in der zentralen Abrechnung berücksichtigt.
+- Bestehende Daten und eingefrorene Abrechnungen bleiben erhalten.
+
+## 0.1.2-beta.2 – R0260 (Beta-Teststand)
+
+- Planmäßige Abschlagsrechnung und Monatsgruppen wieder sichtbar, tatsächliche Buchungen separat. Plan- und Ist-Salden aus demselben Backend; Prognose und PDF zeigen beide Grundlagen.
+- Feste R0258-Referenzwerte für typische Abschlagsfälle; keine künstlichen Buchungen oder Migration von Fälligkeiten in Zahlungen.
+
+## 0.1.2-beta.1 – R0259 (Beta-Teststand)
+
+- Vertrags- und Abrechnungsdaten validiert; getrennte richtungsspezifische Vertragszuordnungen mit Datum und bestätigtem Grenzstand, wiederholte Wechsel und Abrechnung ehemaliger Verträge.
+- Fällige und geleistete Zahlungen getrennt; Grundpreise und Abschlagssätze werden je Vertragsrichtung unabhängig von der Zählerreihenfolge zugeordnet.
+- Vertrags- und Zählerarchivierung mit Historienerhalt, Backup-Schutz und wiederanlaufbarer SQLite-Schreibabsicht; widersprüchliche historische Daten sperren Berechnungen.
+- Neuer monatlicher Gesamtabschlag bei Guthaben und Nachzahlung; gemeinsame Vertragsprognose über wechselnde und ehemalige Zähler, ein Vorschlag je Vertrag und Richtung.
+- Bestehende finalisierte Abrechnungen unverändert; geschlossene Zuordnungsintervalle nicht nachträglich überschreiben. Praktische HA-, HACS- und Wiederherstellungstests bleiben offen.
+- [Prüfstatus](docs/Dokumentation.zip) (`RELEASE_R0259.md`).
+
 ## 0.1.1 – R0258 (Prod-Paket)
 
 - Fachlich unveränderte Übernahme des Beta-Stands R0258; ausschließlich Release-Metadaten und Dokumentation angepasst.
@@ -1156,7 +1453,7 @@ Teilweise Stabilisierung auf Basis R0238. Details, Tests und offene Freigabepunk
 ## [0.0.2-beta-r129] - 2026-11-25
 
 ### Fixed and improved
-- Exposed the exact gross feed-in tariff precision in the card (up to six decimals) so the displayed tariff explains the cent-exact remuneration calculation; for example, 28.74 ct/kWh net at 19% VAT is 34.2006 ct/kWh gross and correctly produces 1,840.70 € for 5,382.059 kWh.
+- Exposed the exact gross feed-in tariff precision in the card (up to six decimals) so the displayed tariff explains the cent-exact remuneration calculation; for example, 25.37 ct/kWh net at 19% VAT is 30.1903 ct/kWh gross (synthetic example) and correctly produces 1,840.70 € for 5,382.059 kWh.
 - Aligned forecast energy costs with the same projected kWh used by the historical, seasonal, solar, sunrise/sunset, and per-meter compass-direction model. The previous code calculated this energy projection but then used a separate linear cost extrapolation, silently discarding those model inputs from the expected account balance.
 - Extended forecasts to the exact current instant and through the full final billing day, including the remaining fraction of today without double-counting measured energy. Explicit billing-period end dates are now used consistently.
 - Aligned forecast base-price accrual with the live balance using continuous local-time proration with leap-year-aware annual denominators, and froze the charge at the exclusive billing-period boundary.
@@ -1471,3 +1768,17 @@ The public change history starts with the first released version.
 - Keine Template-Plattform-Imports, Template-Setup-Hooks oder Schreibzugriffe auf eine `template:`-Konfiguration gefunden.
 - Regressionstests sichern diese architektonische Trennung gegen spätere unbeabsichtigte Kopplung ab.
 - Keine Laufzeitänderung am VerbrauchsMonitor vorgenommen, da kein ursächlicher Pfad zur Fehlermeldung „Invalid config: template“ erkennbar ist. Ein Home-Assistant-Startlog mit dem konkreten Setup-Fehler bleibt erforderlich, um dessen tatsächliche Ursache zu bestimmen.
+
+### Nicht freigegebener Arbeitsstand – datierte Vertragszuordnung
+
+R0258 unverändert. Richtungsspezifische Zuordnungshistorie mit Grenzablesungen, transaktionsgesicherter Wechsel und erste Abrechnung ehemaliger Verträge, Live-/Automatik-Anbindung. Noch offene Einschränkungen und Testergebnisse: `docs/DATIERTE_ZUORDNUNG_ARBEITSSTAND.md`.
+
+## Unveröffentlichter Arbeitsstand nach R0282 (R0283 vorgesehen)
+
+- Langzeitbetriebsziel 20+ Jahre; Zukunftssicherung vor historischen Erweiterungen.
+- Eigenes Originalmesswertarchiv, additive SQLite-Migration 2 → 3 und unveränderliche Sicherungen vor destruktiven Vorgängen.
+- Entitätsunabhängige Erfassung, synchronisierte Eingangswarteschlange, idempotenter Wiederanlauf, automatische Erfassungswiederholung sowie dauerhafte Lückenmarker und optionale Nachholung verfügbarer Originalwerte.
+- Integrationsweite Wiederholung noch nicht quittierter Eingangsbelege, auch nach Entfernung aller automatischen Register; unveränderte Originalidentität.
+- Automatische lesende SQLite-Integritätsprüfung nach Start und täglich, separates dauerhaftes Prüfergebnis, Warnung bei Fehler oder nicht abgeschlossener Prüfung.
+- Automatische Abrechnung wartet auf relevante ausstehende Wiederherstellung; erneute Prüfung der lokalen Grenzbelege unter Schreibsperre, keine nachträgliche Änderung abgeschlossener Archive.
+- Keine neue Releaseversion; vollständige Abnahme ausstehend.

@@ -14,11 +14,11 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
 from .backup_gate import async_database_job
-from .const import DOMAIN, PLATFORMS
+from .const import DOMAIN, PLATFORMS, CONFIG_ENTRY_VERSION, CONFIG_ENTRY_MINOR_VERSION
 from .frontend import async_register_card
 from .database import status as db_status, optimize as db_optimize, export_database, import_database, remove_legacy_public_export
 from .registry_cleanup import expected_sensor_unique_ids, expected_entity_ids
-from .api import DatabaseExportView, SettlementPdfView
+from .api import DatabaseExportView, SettlementPdfView, BillingPeriodPreviewView
 from .service_security import async_register_admin_service
 from .startup import StartupQueue
 
@@ -30,6 +30,14 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up integration-wide resources."""
+    # The maintenance timer also runs without an active config entry. It must
+    # not replay or report on the new directory before legacy files are moved.
+    from .database import prepare_runtime_paths
+    try:
+        await async_database_job(hass, prepare_runtime_paths, hass)
+    except (OSError, ValueError):
+        _LOGGER.exception("VerbrauchsMonitor: Migration der Laufzeitdateien fehlgeschlagen; Originale bleiben erhalten")
+        return False
     await async_register_card(hass)
     try:
         await async_database_job(hass, remove_legacy_public_export, hass)
@@ -37,6 +45,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         _LOGGER.exception("VerbrauchsMonitor: Alter öffentlicher Datenbankexport konnte nicht entfernt werden")
     hass.http.register_view(DatabaseExportView())
     hass.http.register_view(SettlementPdfView())
+    hass.http.register_view(BillingPeriodPreviewView())
 
     async def handle_status(call):
         """Return the current local database status through the registered integration service."""
@@ -52,7 +61,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async def handle_import(call: ServiceCall):
         """Validate and import a supplied database payload."""
         try:
-            result=await async_database_job(hass, import_database, hass, call.data["filename"])
+            from copy import deepcopy
+            options = [deepcopy(dict(entry.options)) for entry in hass.config_entries.async_entries(DOMAIN)]
+            result=await async_database_job(hass, import_database, hass, call.data["filename"], options)
         except (OSError, ValueError, json.JSONDecodeError) as err:
             raise HomeAssistantError(f"Datenbankimport fehlgeschlagen: {err}") from err
         return result
@@ -104,19 +115,22 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         target[source_key] = "corrected" if previous_source == "routine" else "manual"
         target[date_key] = dt_util.now().date().isoformat()
         target[history_key] = history
-        if direction == "consumption":
-            from .settlement import settlement_periods
+        from .settlement import settlement_periods
 
-            contract_id = target.get("consumption_contract_id") or target.get("contract_id")
-            contract = next((item for item in entry.options.get("contracts", [])
-                             if item.get("id") == contract_id), {})
-            if contract.get("scheduled_tariff_effective_from"):
-                period = settlement_periods(contract, dt_util.now().date()).get("interim")
-                if period:
-                    target["consumption_baseline_period_start"] = period[0].isoformat()
+        contract_id = target.get(f"{direction}_contract_id") or target.get("contract_id")
+        contract = next((item for item in entry.options.get("contracts", [])
+                         if item.get("id") == contract_id), {})
+        if contract.get("scheduled_tariff_effective_from"):
+            period = settlement_periods(contract, dt_util.now().date()).get("interim")
+            if period:
+                target[f"{direction}_baseline_period_start"] = period[0].isoformat()
+                if direction == "consumption":
                     target["billing_period_start"] = period[0].isoformat()
                     target["billing_period_end"] = period[1].isoformat()
-        hass.config_entries.async_update_entry(entry, options={**dict(entry.options), "meters": meters})
+        from .assignment_history import validate_ordinary_assignment_update
+        updated_options = {**dict(entry.options), "meters": meters}
+        validate_ordinary_assignment_update(entry.options, updated_options)
+        hass.config_entries.async_update_entry(entry, options=updated_options)
 
     async_register_admin_service(
         hass, DOMAIN, "set_billing_baseline", handle_set_baseline,
@@ -235,6 +249,11 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             changes.sort(key=lambda item: item["date"])
             meter["meter_changes"] = changes
             options["meters"] = meters
+        from .assignment_history import validate_ordinary_assignment_update
+        try:
+            validate_ordinary_assignment_update(entry.options, options)
+        except (ValueError, KeyError, TypeError) as err:
+            raise HomeAssistantError("Vertragszuordnung ist gesperrt / Contract assignment is locked") from err
         hass.config_entries.async_update_entry(entry, options=options)
 
     async_register_admin_service(
@@ -257,6 +276,10 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             })],
         }),
     )
+    # Domain-owned, not entity- or config-entry-owned: durable receipts can
+    # belong to meters that were removed before the primary DB recovered.
+    from .capture_maintenance import bind_maintenance
+    bind_maintenance(hass)
     return True
 
 
@@ -360,7 +383,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     staged_setup = entry.data.get("initial_setup")
     if isinstance(staged_setup, dict):
         options = dict(entry.options)
-        for key in ("contracts", "meters", "contract_partners"):
+        for key in ("contracts", "meters", "contract_partners", "contract_id_history"):
             if key in staged_setup and key not in options:
                 options[key] = staged_setup[key]
         hass.config_entries.async_update_entry(
@@ -372,8 +395,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Recover confirmed exchanges before registry cleanup or sensor reads.
     # Failure deliberately prevents setup of inconsistent measurement sources.
     from .exchange_recovery import async_recover_exchanges
+    import sqlite3
     try:
         await async_recover_exchanges(hass, entry)
+    except (OSError, sqlite3.OperationalError) as err:
+        from homeassistant.exceptions import ConfigEntryNotReady
+        raise ConfigEntryNotReady("VerbrauchsMonitor database temporarily unavailable") from err
     except Exception:
         _LOGGER.exception("VerbrauchsMonitor: Zählertausch-Wiederherstellung fehlgeschlagen; Start abgebrochen")
         raise
@@ -419,8 +446,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .database import prepare_startup_ledger
     registry_elapsed = monotonic() - setup_started
     database_started = monotonic()
-    ledger = await async_database_job(hass, 
-        prepare_startup_ledger, hass, entry, list(hass.config_entries.async_entries(DOMAIN)))
+    try:
+        ledger = await async_database_job(hass,
+            prepare_startup_ledger, hass, entry, list(hass.config_entries.async_entries(DOMAIN)))
+    except (OSError, sqlite3.OperationalError) as err:
+        from homeassistant.exceptions import ConfigEntryNotReady
+        raise ConfigEntryNotReady("VerbrauchsMonitor database temporarily unavailable") from err
     database_elapsed = monotonic() - database_started
     # R169: keep contracts and logical meters in dedicated SQLite domain
     # tables as well as in their existing config-entry authority. Pass the
@@ -435,6 +466,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
+        for owner in runtime.get("acquisition_owners", []):
+            owner.close()
         startup.close()
         raise
     finally:
@@ -448,6 +481,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .automatic_settlement import AutomaticSettlement
     scheduler = AutomaticSettlement(hass, entry)
     entry.async_on_unload(async_track_time_change(hass, scheduler.tick, minute=range(0, 60, 5), second=0))
+    # Journal edits are durable before the event; coalesce them into the next
+    # existing five-minute tick instead of spawning an additional worker.
+    from homeassistant.core import callback
+    @callback
+    def _billing_evidence_changed(event):
+        scheduler.request_retry(event)
+    from .operational_epochs import EVIDENCE_CHANGED
+    for event_type in ("verbrauchsmonitor_manual_reading_changed", "verbrauchsmonitor_automatic_reading_changed", "verbrauchsmonitor_settlement_evidence_changed", EVIDENCE_CHANGED):
+        entry.async_on_unload(hass.bus.async_listen(event_type, _billing_evidence_changed))
     elapsed = monotonic() - setup_started
     # R0245: startup latency is accepted for this release. Retain the
     # measurements in memory without a threshold warning or INFO log.
@@ -458,7 +500,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # No restoration, history request or accounting calculation runs before
     # the complete platform setup has returned. Do not defer forwarding itself.
     startup.submit("automatic_settlement", 30, lambda: scheduler.tick(dt_util.now()))
-    startup.submit("frontend_registration", 40, lambda: async_register_card(hass))
+    startup.submit("frontend_registration", 200, lambda: async_register_card(hass))
     startup.release()
     return True
 
@@ -467,36 +509,80 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload an integration entry."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
+        for owner in runtime.get("acquisition_owners", []):
+            await owner.async_stop()
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     return unloaded
 
 
+def _entry_v1_to_v2(data, options):
+    """Convert the historical per-meter entry, retaining original data and IDs.
+
+    Old flat options override old flat data. Already-central options remain
+    authoritative. Copy known historical fields without recalculating prices.
+    """
+    flat = {**data, **options}
+    if not flat.get("meter_name"):
+        return
+    if ("contracts" in options) != ("meters" in options):
+        raise ValueError("Incomplete central configuration in legacy entry")
+    contract_id = "legacy_contract"
+    meter_id = "legacy_meter"
+    contract = {"id": contract_id, "name": flat.get("contract_name") or "Altvertrag",
+        "contract_number": flat.get("contract_number", ""),
+        "purchase_price_net": flat.get("purchase_price_net", 0),
+        "feed_in_price_net": flat.get("feed_in_price_net", 0),
+        "vat_rate": flat.get("vat_rate", 19), "base_price_net": flat.get("base_price_net", 0),
+        "base_price_period": flat.get("base_price_period", "monthly"),
+        "monthly_advance": flat.get("monthly_advance", 0)}
+    for key in ("contract_start", "contract_end", "billing_start", "billing_end",
+                "billing_period_start", "billing_period_end", "billing_period_months",
+                "feed_in_monthly_advance", "tariff_history", "monthly_advance_includes_vat"):
+        if key in flat:
+            contract[key] = flat[key]
+    meter = {"id": meter_id, "name": flat["meter_name"],
+             "meter_number": flat.get("meter_number", ""), "contract_id": contract_id}
+    for key in ("consumption_entity", "consumption_power_entity", "feed_in_entity",
+                "feed_in_power_entity", "previous_consumption_reading", "previous_feed_in_reading",
+                "meter_changes", "forecast_consumption_enabled", "forecast_feed_in_enabled"):
+        if key in flat:
+            meter[key] = flat[key]
+    for key in ("outdoor_illuminance_entity", "outdoor_temperature_entity",
+                "outdoor_wind_direction_entity", "daily_precipitation_entity", "outdoor_humidity_entity",
+                "bookings", "physical_meter_periods"):
+        if key in flat:
+            options.setdefault(key, flat[key])
+    options.setdefault("contracts", [contract])
+    options.setdefault("meters", [meter])
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate legacy per-meter entries to the central hub data model."""
-    if entry.version < 2:
-        data = dict(entry.data)
-        options = dict(entry.options)
-        if data.get("meter_name"):
-            contract_id = "legacy_contract"
-            meter_id = "legacy_meter"
-            contract = {"id": contract_id, "name": data.get("contract_name") or "Altvertrag",
-                "contract_number": data.get("contract_number", ""),
-                "purchase_price_net": data.get("purchase_price_net", 0),
-                "feed_in_price_net": data.get("feed_in_price_net", 0),
-                "vat_rate": data.get("vat_rate", 19), "base_price_net": data.get("base_price_net", 0),
-                "base_price_period": data.get("base_price_period", "monthly"),
-                "monthly_advance": data.get("monthly_advance", 0)}
-            meter = {"id": meter_id, "name": data.get("meter_name"), "meter_number": data.get("meter_number", ""),
-                "contract_id": contract_id}
-            for key in ("consumption_entity", "consumption_power_entity", "feed_in_entity",
-                        "feed_in_power_entity", "previous_consumption_reading", "previous_feed_in_reading"):
-                if key in data: meter[key] = data[key]
-            if data.get("outdoor_illuminance_entity"):
-                options.setdefault("outdoor_illuminance_entity", data["outdoor_illuminance_entity"])
-            options.setdefault("contracts", [contract])
-            options.setdefault("meters", [meter])
-        hass.config_entries.async_update_entry(entry, data={}, options=options, version=2, title="VerbrauchsMonitor")
-    return True
+    """Upgrade directly from any supported config schema, never by release number."""
+    from copy import deepcopy
+    from .migrations import migration_path
+
+    try:
+        minor = getattr(entry, "minor_version", 1)
+        if type(minor) is not int or not 1 <= minor <= CONFIG_ENTRY_MINOR_VERSION:
+            raise ValueError("Unsupported config entry minor version")
+        # Version zero was historically accepted as a pre-versioned flat entry.
+        steps = {0: lambda data, options: None, 1: _entry_v1_to_v2}
+        path = migration_path(entry.version, CONFIG_ENTRY_VERSION, steps)
+        if not path:
+            return True
+        data, options = deepcopy(dict(entry.data)), deepcopy(dict(entry.options))
+        for _, step in path:
+            step(data, options)
+        # Commit only after every transformation succeeds. Keep the original
+        # legacy data in HA's entry for fields not understood by this release.
+        hass.config_entries.async_update_entry(entry, data=data, options=options,
+            version=CONFIG_ENTRY_VERSION, minor_version=CONFIG_ENTRY_MINOR_VERSION,
+            title="VerbrauchsMonitor")
+        return True
+    except (TypeError, ValueError, KeyError) as err:
+        _LOGGER.error("VerbrauchsMonitor: config migration stopped: %s", err)
+        return False
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

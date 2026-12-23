@@ -5,10 +5,11 @@ import asyncio
 import logging
 from sqlite3 import Error as SQLiteError
 from collections.abc import Mapping
+from copy import deepcopy
 import hashlib
 import json
 from functools import partial
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
 import voluptuous as vol
@@ -20,9 +21,11 @@ from homeassistant.util import dt as dt_util
 from homeassistant.helpers import selector
 from .partner_validation import normalize_partner_name
 from .navigation import install_navigation
-from .settlement import settlement_periods, settlement_sources, update_tariff_history
+from .settlement import (settlement_periods, settlement_sources, update_tariff_history, validate_contract_dates, contract_billing_directions,
+                         billing_boundary, editable_billing_duration, MAX_BILLING_PERIOD_MONTHS)
 from .const import (
     DOMAIN, RELEASE_VERSION, RELEASE_STAGE, RELEASE_REVISION,
+    CONFIG_ENTRY_VERSION, CONFIG_ENTRY_MINOR_VERSION,
     CONF_OUTDOOR_ILLUMINANCE_ENTITY, CONF_OUTDOOR_TEMPERATURE_ENTITY,
     CONF_OUTDOOR_WIND_DIRECTION_ENTITY, CONF_DAILY_PRECIPITATION_ENTITY,
     CONF_OUTDOOR_HUMIDITY_ENTITY,
@@ -48,10 +51,27 @@ class _MeterFormSchema(vol.Schema):
         return {**validated, **dict.fromkeys(cleared, "")}
 
 
+class _BillingFormSchema(vol.Schema):
+    """Keep deliberate clearing of optional date fields across native validation."""
+
+    def with_visible_schema(self, schema):
+        return type(self)(schema.schema)
+
+    def __call__(self, data):
+        if not isinstance(data, dict):
+            return super().__call__(data)
+        optional = {str(getattr(key, "schema", key)) for key in self.schema if isinstance(key, vol.Optional)}
+        cleared = {key for key in ("contract_end", "billing_period_start", "invoice_date")
+                   if key in optional and key in data and data[key] in (None, "")}
+        validated = super().__call__({key: value for key, value in data.items() if key not in cleared})
+        return {**validated, **dict.fromkeys(cleared, "")}
+
+
 def _combined_meter_errors(values):
     """Require one counter/power pair; never activate a power-only billing area."""
     directions = ("consumption", "feed_in")
-    if not any(values.get(f"{d}_entity") and values.get(f"{d}_power_entity") for d in directions):
+    from .manual_source import manual_direction
+    if not any(values.get(f"{d}_entity") and (values.get(f"{d}_power_entity") or manual_direction(values,d)) for d in directions):
         return {"base": "complete_measurement_direction"}
     return {f"{d}_entity": "power_requires_counter" for d in directions
             if values.get(f"{d}_power_entity") and not values.get(f"{d}_entity")}
@@ -69,11 +89,27 @@ def _direction_order(record):
     return 0 if directions == {"consumption"} else 1 if "consumption" in directions else 2 if "feed_in" in directions else 3
 
 
-def _settlement_direction_order(record):
-    """Presentation only: sort stored settlements by their archived direction."""
-    number = str(record.get("settlement_number") or "").split("-")
-    code = number[1] if len(number) > 1 else ""
-    return {"V": 0, "VE": 1, "E": 2}.get(code, 3)
+_NO_SETTLEMENT = "__vm_no_settlement__"
+
+
+def _settlement_created_order(record):
+    """Sort by creation instant, then global sequence; tolerate legacy archives."""
+    number = str(record.get("settlement_number") or "")
+    parts = number.rsplit("-", 2)
+    try:
+        sequence = int(parts[-1])
+    except (ValueError, IndexError):
+        sequence = -1
+    try:
+        created = datetime.fromisoformat(str(record.get("created_at") or ""))
+    except (ValueError, TypeError):
+        try:
+            created = datetime.strptime(parts[-2], "%Y%m%d")
+        except (ValueError, IndexError):
+            created = datetime.min
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return created.astimezone(timezone.utc), sequence, number, str(record.get("id") or "")
 
 
 def _active_meter(meter):
@@ -151,7 +187,7 @@ def _entity():
     return selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor"))
 
 def _num(minimum=0, maximum=1000000, step=0.01):
-    """Create a Home Assistant-compatible bounded numeric selector.
+    """Create a Home Assistant-compatible numeric BOX selector.
 
     NumberSelector step values are restricted by Home Assistant's selector
     schema. High-precision tariff values must therefore not use this selector;
@@ -163,56 +199,62 @@ def _num(minimum=0, maximum=1000000, step=0.01):
         numeric_step = Decimal(str(step))
         if numeric_step < Decimal("0.001"):
             raise ValueError("Number selector step must be at least 0.001")
-    return selector.NumberSelector(selector.NumberSelectorConfig(min=minimum, max=maximum, step=step, mode=selector.NumberSelectorMode.BOX))
+    bounds = {"min": minimum, **({"max": maximum} if maximum is not None else {})}
+    return selector.NumberSelector(selector.NumberSelectorConfig(**bounds, step=step, mode=selector.NumberSelectorMode.BOX))
 
 
-def _parse_localized_meter_reading(value):
-    """Parse meter readings with German decimal comma (and accept decimal dot).
-
-    If both separators occur, dots are treated as German thousands separators
-    and the comma as decimal separator. A lone dot remains a decimal separator
-    for compatibility with values already entered using the previous UI.
-    """
+def _parse_localized_decimal(value):
+    """Strictly parse supported decimal notation; never repair malformed grouping."""
+    import re
+    if value is None or isinstance(value, bool):
+        raise InvalidOperation
     if isinstance(value, (int, float, Decimal)):
         parsed = Decimal(str(value))
     else:
-        text = str(value or "").strip().replace("\u00a0", "").replace(" ", "")
-        if not text:
-            raise InvalidOperation
-        if "," in text:
+        text = str(value).strip().replace("\u00a0", " ").replace("\u202f", " ")
+        if re.fullmatch(r"[+-]?[0-9]+(?:[.,][0-9]+)?", text):
+            text = text.replace(",", ".")
+        elif re.fullmatch(r"[+-]?[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]+", text):
             text = text.replace(".", "").replace(",", ".")
+        elif re.fullmatch(r"[+-]?[0-9]{1,3}(?: [0-9]{3})+(?:[.,][0-9]+)?", text):
+            text = text.replace(" ", "").replace(",", ".")
+        else:
+            raise InvalidOperation
         parsed = Decimal(text)
-    if not parsed.is_finite() or parsed < 0 or parsed > Decimal("1000000"):
+    if not parsed.is_finite():
         raise InvalidOperation
-    return float(parsed)
+    return parsed
+
+
+def _parse_localized_meter_reading(value):
+    """Accept only finite, nonnegative readings in the supported precision."""
+    parsed = _parse_localized_decimal(value)
+    if parsed < 0 or max(0, -parsed.as_tuple().exponent) > 6:
+        raise InvalidOperation
+    converted = float(parsed)
+    if Decimal(str(converted)) != parsed:
+        raise InvalidOperation
+    return converted
+
 
 def _parse_tariff_input(value):
-    """Parse a tariff with comma/dot decimal notation and max. 6 decimals."""
-    text = str(value if value is not None else "0").strip().replace("\u00a0", "").replace(" ", "")
-    if not text:
+    """Parse a tariff with up to six decimals."""
+    parsed = _parse_localized_decimal(0 if value is None else value)
+    if parsed < 0 or max(0, -parsed.as_tuple().exponent) > 6:
         raise InvalidOperation
-    if "," in text:
-        if "." in text:
-            text = text.replace(".", "").replace(",", ".")
-        else:
-            text = text.replace(",", ".")
-    parsed = Decimal(text)
-    if not parsed.is_finite() or parsed < 0 or parsed > Decimal("1000000"):
+    converted = float(parsed)
+    if Decimal(str(converted)) != parsed:
         raise InvalidOperation
-    if max(0, -parsed.as_tuple().exponent) > 6:
-        raise InvalidOperation
-    return float(parsed)
+    return converted
 
 
 def _parse_localized_amount(value):
-    """Parse monetary values using German comma or decimal-point notation."""
-    text = str(value or "0").strip().replace("\u00a0", "").replace(" ", "")
-    if "," in text:
-        text = text.replace(".", "").replace(",", ".")
-    number = Decimal(text)
-    if not number.is_finite():
+    """Parse a monetary value without silently altering invalid grouping."""
+    parsed = _parse_localized_decimal(0 if value is None else value)
+    converted = float(parsed)
+    if Decimal(str(converted)) != parsed:
         raise InvalidOperation
-    return float(number)
+    return converted
 
 def _select(options):
     """Create a dropdown selector for the supplied option list."""
@@ -426,14 +468,7 @@ class _SetupWizardMixin:
         for item in contracts if isinstance(contracts, list) else []:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
-            billing_types = {
-                str(item.get(key) or "").strip().casefold()
-                for key in ("contract_type", "primary_billing_type", "secondary_billing_type")
-            }
-            # Older records may encode the direction only through their price field.
-            if direction == "consumption" and ("consumption" in billing_types or ("feed_in" not in billing_types and "purchase_price_net" in item)):
-                result.append(item)
-            elif direction == "feed_in" and ("feed_in" in billing_types or "feed_in_price_net" in item):
+            if direction in contract_billing_directions(item):
                 result.append(item)
         return result
 
@@ -478,27 +513,27 @@ class _SetupWizardMixin:
             vol.Optional("contract_name", default=(selected.get("name") if selected else ("Stromverbrauch" if is_consumption else "Stromeinspeisung"))): str,
             vol.Optional("provider", default=(selected.get("provider", "") if selected else "")): str,
             vol.Optional("contract_number", default=(selected.get("contract_number", "") if selected else "")): str,
-            vol.Required("billing_period_months", default=int(_float_default(selected.get("billing_period_months"), 12) if selected else 12)): _num(1, 1200, 1),
+            vol.Optional("service_location", default=(selected.get("service_location", "") if selected else "")): str,
+        }
+        for key in ("contract_start", "contract_end"):
+            default = _date_default(selected.get(key)) if selected else None
+            fields[vol.Optional(key, default=default) if default else vol.Optional(key)] = selector.DateSelector(selector.DateSelectorConfig())
+        fields[vol.Required("billing_period_months", default=int(_float_default(selected.get("billing_period_months"), 12) if selected else 12))] = _num(1, MAX_BILLING_PERIOD_MONTHS, 1)
+        billing_start = _date_default(selected.get("billing_period_start") or selected.get("billing_start")) if selected else None
+        fields[vol.Optional("billing_period_start", default=billing_start) if billing_start else vol.Optional("billing_period_start")] = selector.DateSelector(selector.DateSelectorConfig())
+        fields.update({
             vol.Required("vat_rate", default=_float_default(selected.get("vat_rate"), 19) if selected else 19): _num(0, 100, 0.1),
-            vol.Required("base_price_net", default=_display_default(selected.get("base_price_net"), bool(selected.get("base_price_includes_vat", False))) if selected else 0): _num(0, 100000, 0.01),
+            vol.Required("base_price_net", default=_display_default(selected.get("base_price_net" if is_consumption else "feed_in_base_price_net"), bool(selected.get("base_price_includes_vat", False))) if selected else 0): _num(0, None, 0.01),
             vol.Required("base_price_includes_vat", default=bool(selected.get("base_price_includes_vat", False)) if selected else False): bool,
             vol.Required(
                 "purchase_price_net" if is_consumption else "feed_in_price_net",
                 default=_tariff_default(_display_default(selected.get("purchase_price_net" if is_consumption else "feed_in_price_net"), bool(selected.get("purchase_price_includes_vat" if is_consumption else "feed_in_price_includes_vat", not is_consumption))) if selected else 0),
             ): str,
             vol.Required("purchase_price_includes_vat" if is_consumption else "feed_in_price_includes_vat", default=bool(selected.get("purchase_price_includes_vat" if is_consumption else "feed_in_price_includes_vat", False)) if selected else False): bool,
-            vol.Required("monthly_advance" if is_consumption else "feed_in_monthly_advance", default=_display_default(selected.get("monthly_advance" if is_consumption else "feed_in_monthly_advance"), bool(selected.get("monthly_advance_includes_vat", False))) if selected else 0): _num(0, 100000, 0.01),
+            vol.Required("monthly_advance" if is_consumption else "feed_in_monthly_advance", default=_display_default(selected.get("monthly_advance" if is_consumption else "feed_in_monthly_advance"), bool(selected.get("monthly_advance_includes_vat", False))) if selected else 0): _num(0, None, 0.01),
             vol.Required("monthly_advance_includes_vat", default=bool(selected.get("monthly_advance_includes_vat", False)) if selected else False): bool,
-        }
-        if selected:
-            contract_start = _date_default(selected.get("contract_start"))
-            billing_start = _date_default(selected.get("billing_period_start") or selected.get("billing_start"))
-            fields[vol.Optional("contract_start", default=contract_start) if contract_start else vol.Optional("contract_start")] = selector.DateSelector(selector.DateSelectorConfig())
-            fields[vol.Optional("billing_period_start", default=billing_start) if billing_start else vol.Optional("billing_period_start")] = selector.DateSelector(selector.DateSelectorConfig())
-        else:
-            fields[vol.Optional("contract_start")] = selector.DateSelector(selector.DateSelectorConfig())
-            fields[vol.Optional("billing_period_start")] = selector.DateSelector(selector.DateSelectorConfig())
-        return vol.Schema(fields)
+        })
+        return _BillingFormSchema(fields)
 
     def _setup_add_contract(self, direction, values):
         """Normalize and stage one directional contract without persisting it."""
@@ -511,8 +546,29 @@ class _SetupWizardMixin:
             # Reuse the selected contract unchanged. The form is only a
             # confirmation/display of its values; it must not duplicate it.
             return str(selected_existing)
+        # Do not rely on selector limits for validation. A BOX without a
+        # maximum accepts values beyond the old artificial amount ceiling.
+        try:
+            values = dict(values)
+            if validate_contract_dates(values):
+                raise ValueError('Invalid contract period dates')
+            months = editable_billing_duration(values)
+            anchor = values.get('billing_period_start') or values.get('contract_start')
+            if anchor:
+                billing_boundary(date.fromisoformat(str(anchor)), months)
+            for field in ('base_price_net', 'monthly_advance', 'feed_in_monthly_advance'):
+                if field in values:
+                    values[field] = _parse_localized_amount(values[field])
+                    if values[field] < 0:
+                        raise ValueError('Invalid negative monetary value')
+            vat = _parse_localized_amount(values.get('vat_rate', 19))
+            if not 0 <= vat <= 100:
+                raise ValueError('Invalid tax rate')
+        except (ValueError, TypeError, ArithmeticError):
+            return None
         partner_id = self._setup_data.get("partner_id")
-        contract_id = str(uuid.uuid4())
+        from .contract_identity import allocate
+        contract_id = allocate(self._setup_data, extra=getattr(self, "_setup_reserved_contract_ids", ()))
         is_consumption = direction == "consumption"
         selected_partner = next((
             item for item in self._setup_data.get("contract_partners", [])
@@ -523,15 +579,18 @@ class _SetupWizardMixin:
             "provider": str(values.get("provider") or selected_partner.get("name", "")).strip(),
             "name": str(values.get("contract_name") or ("Stromverbrauch" if is_consumption else "Stromeinspeisung")).strip(),
             "contract_number": str(values.get("contract_number", "")).strip(),
+            "service_location": str(values.get("service_location") or "").strip(),
             "contract_partner_id": partner_id,
             "contract_type": direction,
             "primary_billing_type": direction,
-            "vat_rate": float(values.get("vat_rate", 19)),
-            "billing_period_months": int(values.get("billing_period_months", 12)),
+            "vat_rate": vat,
+            "billing_period_months": months,
             "base_price_net": float(values.get("base_price_net", 0)),
         }
         if values.get("contract_start"):
             contract["contract_start"] = values["contract_start"]
+        if values.get("contract_end"):
+            contract["contract_end"] = values["contract_end"]
         if values.get("billing_period_start"):
             contract["billing_period_start"] = values["billing_period_start"]
             contract["billing_start"] = values["billing_period_start"]
@@ -540,17 +599,22 @@ class _SetupWizardMixin:
             amount = Decimal(str(value if value not in (None, "") else 0))
             net = amount / vat_factor if includes_vat else amount
             return float(net.quantize(Decimal("0.000000000001"), rounding=ROUND_HALF_UP))
-        contract["base_price_net"] = _wizard_net_value(values.get("base_price_net", 0), values.get("base_price_includes_vat", False))
-        contract["base_price_includes_vat"] = bool(values.get("base_price_includes_vat", False))
-        contract["monthly_advance_includes_vat"] = bool(values.get("monthly_advance_includes_vat", False))
-        if is_consumption:
-            contract["purchase_price_net"] = _wizard_net_value(values.get("purchase_price_net", 0), values.get("purchase_price_includes_vat", False))
-            contract["purchase_price_includes_vat"] = bool(values.get("purchase_price_includes_vat", False))
-            contract["monthly_advance"] = _wizard_net_value(values.get("monthly_advance", 0), values.get("monthly_advance_includes_vat", False))
-        else:
-            contract["feed_in_price_net"] = _wizard_net_value(values.get("feed_in_price_net", 0), values.get("feed_in_price_includes_vat", False))
-            contract["feed_in_price_includes_vat"] = bool(values.get("feed_in_price_includes_vat", False))
-            contract["feed_in_monthly_advance"] = _wizard_net_value(values.get("feed_in_monthly_advance", 0), values.get("monthly_advance_includes_vat", False))
+        try:
+            contract["base_price_net"] = _wizard_net_value(values.get("base_price_net", 0), values.get("base_price_includes_vat", False))
+            contract["base_price_includes_vat"] = bool(values.get("base_price_includes_vat", False))
+            contract["monthly_advance_includes_vat"] = bool(values.get("monthly_advance_includes_vat", False))
+            if is_consumption:
+                contract["purchase_price_net"] = _wizard_net_value(values.get("purchase_price_net", 0), values.get("purchase_price_includes_vat", False))
+                contract["purchase_price_includes_vat"] = bool(values.get("purchase_price_includes_vat", False))
+                contract["monthly_advance"] = _wizard_net_value(values.get("monthly_advance", 0), values.get("monthly_advance_includes_vat", False))
+            else:
+                contract["feed_in_base_price_net"] = contract["base_price_net"]
+                contract["base_price_net"] = 0.0
+                contract["feed_in_price_net"] = _wizard_net_value(values.get("feed_in_price_net", 0), values.get("feed_in_price_includes_vat", False))
+                contract["feed_in_price_includes_vat"] = bool(values.get("feed_in_price_includes_vat", False))
+                contract["feed_in_monthly_advance"] = _wizard_net_value(values.get("feed_in_monthly_advance", 0), values.get("monthly_advance_includes_vat", False))
+        except (ValueError, TypeError, ArithmeticError):
+            return None
         self._setup_data["contracts"].append(contract)
         self._setup_data[f"{direction}_contract_id"] = contract_id
         return contract_id
@@ -566,7 +630,12 @@ class _SetupWizardMixin:
                 values["purchase_price_net"] = _parse_tariff_input(values.get("purchase_price_net", "0"))
             except (InvalidOperation, ValueError, TypeError):
                 return self.async_show_form(step_id="setup_contract_consumption", data_schema=self._setup_contract_schema("consumption"), errors={"base": "invalid_tariff_input"})
-            self._setup_add_contract("consumption", values)
+            if not selected_id:
+                errors = validate_contract_dates(values)
+                if errors:
+                    return self.async_show_form(step_id="setup_contract_consumption", data_schema=self._setup_contract_schema("consumption"), errors=errors)
+            if self._setup_add_contract("consumption", values) is None:
+                return self.async_show_form(step_id="setup_contract_consumption", data_schema=self._setup_contract_schema("consumption", selected_id), errors={"base": "invalid_contract"})
             if self._setup_data["needs_feed_in"]:
                 if self._setup_data.get("feed_in_contract_id"):
                     return await self.async_step_setup_contract_feed_in()
@@ -591,7 +660,12 @@ class _SetupWizardMixin:
                 values["feed_in_price_net"] = _parse_tariff_input(values.get("feed_in_price_net", "0"))
             except (InvalidOperation, ValueError, TypeError):
                 return self.async_show_form(step_id="setup_contract_feed_in", data_schema=self._setup_contract_schema("feed_in"), errors={"base": "invalid_tariff_input"})
-            self._setup_add_contract("feed_in", values)
+            if not selected_id:
+                errors = validate_contract_dates(values)
+                if errors:
+                    return self.async_show_form(step_id="setup_contract_feed_in", data_schema=self._setup_contract_schema("feed_in"), errors=errors)
+            if self._setup_add_contract("feed_in", values) is None:
+                return self.async_show_form(step_id="setup_contract_feed_in", data_schema=self._setup_contract_schema("feed_in", selected_id), errors={"base": "invalid_contract"})
             if self._setup_data["directions"] != "both":
                 self._setup_data["meter_specs"] = [self._setup_data["directions"]]
                 self._setup_data["meter_index"] = 0
@@ -626,9 +700,11 @@ class _SetupWizardMixin:
         if fields.intersection({"consumption_entity", "feed_in_entity"}):
             kwargs["description_placeholders"] = await self._reader_placeholders(step_id == "meter_edit")
             if fields.issuperset({"consumption_entity", "feed_in_entity"}) and (
-                step_id == "setup_meter" or "deferred_direction_contracts" in getattr(self, "_meter_edit_data", {})
+                step_id in ("setup_meter", "setup_meter_manual") or "deferred_direction_contracts" in getattr(self, "_meter_edit_data", {})
             ):
                 kwargs["description_placeholders"]["vm_combined_meter"] = "1"
+        if step_id in ("setup_meter", "setup_meter_manual"):
+            kwargs.setdefault("description_placeholders", {})["vm_acquisition"] = getattr(self, "_setup_acquisition", "automatic")
         return self.async_show_form(step_id=step_id, data_schema=data_schema, **kwargs)
 
     async def _reader_placeholders(self, editing=False):
@@ -670,7 +746,8 @@ class _SetupWizardMixin:
             registry = entity_registry.async_get(self.hass)
         except (ImportError, AttributeError):
             return []  # Isolated tests / legacy HA without registry support.
-        return [key for key in PICKER_FIELDS if values.get(key) and
+        from .manual_source import manual_direction
+        return [key for key in PICKER_FIELDS if values.get(key) and not any(key == f"{d}_entity" and manual_direction(values,d) for d in ("consumption","feed_in")) and
                 (not str(values[key]).startswith("sensor.") or
                  (self.hass.states.get(values[key]) is None and registry.async_get(values[key]) is None))]
 
@@ -693,7 +770,8 @@ class _SetupWizardMixin:
     def _record_reader_identity(self, item, old=None):
         """Store the raw profile identity separately from the editable printed number."""
         readers = getattr(self, "_reader_candidates", [])
-        selected = {item.get(key) for key in ("consumption_entity", "feed_in_entity") if item.get(key)}
+        from .manual_source import is_manual_source
+        selected = {item.get(key) for key in ("consumption_entity", "feed_in_entity") if item.get(key) and not is_manual_source(item.get(key))}
         matches = [reader for reader in readers if selected and selected <= {reader["fields"].get(key) for key in ("consumption_entity", "feed_in_entity")}]
         if len(matches) == 1 and matches[0].get("raw_meter_number"):
             item["reader_raw_meter_number"] = matches[0]["raw_meter_number"]
@@ -726,11 +804,15 @@ class _SetupWizardMixin:
                 )
             return vol.Schema(fields)
         if spec in ("both", "consumption"):
-            fields[(vol.Optional if spec == "both" else vol.Required)("consumption_entity")] = _entity()
+            mode_flag = "auto" if getattr(self, "_setup_acquisition", "automatic") == "manual" else "manual"
+            fields[vol.Optional(f"consumption_{mode_flag}", default=False)] = bool
+            fields[vol.Optional("consumption_entity")] = _entity()
             fields[vol.Optional("previous_consumption_reading", default="")] = selector.TextSelector(selector.TextSelectorConfig())
             fields[vol.Optional("consumption_power_entity")] = _entity()
         if spec in ("both", "feed_in"):
-            fields[(vol.Optional if spec == "both" else vol.Required)("feed_in_entity")] = _entity()
+            mode_flag = "auto" if getattr(self, "_setup_acquisition", "automatic") == "manual" else "manual"
+            fields[vol.Optional(f"feed_in_{mode_flag}", default=False)] = bool
+            fields[vol.Optional("feed_in_entity")] = _entity()
             fields[vol.Optional("previous_feed_in_reading", default="")] = selector.TextSelector(selector.TextSelectorConfig())
             fields[vol.Optional("feed_in_power_entity")] = _entity()
             fields[vol.Optional("feed_in_directions", default=["south"])] = selector.SelectSelector(selector.SelectSelectorConfig(options=[
@@ -748,12 +830,25 @@ class _SetupWizardMixin:
         specs = self._setup_data["meter_specs"]
         index = self._setup_data["meter_index"]
         spec = specs[index]
-        step_id = "setup_meter"
+        step_id = "setup_meter_manual" if getattr(self, "_setup_acquisition", "automatic") == "manual" else "setup_meter"
         if user_input is not None:
             name = str(user_input.get("name", "")).strip()
-            if not name or not str(user_input.get("meter_number", "")).strip():
+            if not name:
                 return await self._show_reader_form(step_id=step_id, data_schema=self._setup_meter_schema(spec, bool(self._setup_data.get("exchange_prepared", False))), errors={"base": "required_meter_name"})
             exchange_prepared = bool(self._setup_data.get("exchange_prepared", False))
+            number = str(user_input.get("meter_number") or "").strip()
+            if not number:
+                return await self._show_reader_form(step_id=step_id, data_schema=self._setup_meter_schema(spec, exchange_prepared), errors={"meter_number": "required"})
+            # The acquisition checkbox is authoritative. Hidden draft sensor
+            # fields are deliberately ignored, not written to the configuration.
+            user_input = dict(user_input)
+            if not exchange_prepared:
+                for direction in ("consumption", "feed_in") if spec == "both" else (spec,):
+                    if getattr(self, "_setup_acquisition", "automatic") == "manual":
+                        user_input[f"{direction}_manual"] = not user_input.pop(f"{direction}_auto", False)
+                    if user_input.get(f"{direction}_manual"):
+                        user_input.pop(f"{direction}_entity", None)
+                        user_input.pop(f"{direction}_power_entity", None)
             item = {
                 "id": str(uuid.uuid4()),
                 "name": name,
@@ -761,10 +856,31 @@ class _SetupWizardMixin:
                 "measurement_directions": list(spec_directions := (["consumption", "feed_in"] if spec == "both" else [spec])),
                 "meter_status": "tausch_vorbereitet" if exchange_prepared else "aktiv",
                 "exchange_prepared": exchange_prepared,
+                **({"billing_scope": "meter"} if not exchange_prepared else {}),
                 **({"replacement_for_meter_id": self._setup_data.get("replacement_for_meter_id")} if exchange_prepared else {}),
             }
             if not exchange_prepared:
                 item.update(user_input)
+                item.update(name=name, meter_number=number)
+                from .manual_source import stage_manual_meter
+                try:
+                    raw = dict(user_input)
+                    for d in spec_directions:
+                        item[f"{d}_contract_id"] = self._setup_data.get(f"{d}_contract_id")
+                        if raw.get(f"{d}_manual"):
+                            raw[f"previous_{d}_reading"] = _parse_localized_meter_reading(raw.get(f"previous_{d}_reading"))
+                    if any(raw.get(f"{d}_manual") for d in spec_directions):
+                        stage_manual_meter(item, spec_directions, self._setup_data["contracts"], dt_util.now(), raw)
+                    else:
+                        from .manual_source import is_manual_source
+                        if any(is_manual_source(raw.get(f"{d}_entity")) for d in spec_directions):
+                            raise ValueError("Reserved source")
+                    if spec != "both" and not item.get(f"{spec}_entity"):
+                        raise ValueError("Missing source")
+                    for d in spec_directions:
+                        item.pop(f"{d}_manual", None)
+                except (InvalidOperation, ValueError, TypeError, KeyError):
+                    return await self._show_reader_form(step_id=step_id, data_schema=self._setup_meter_schema(spec), errors={"base":"manual_source_invalid"})
                 if spec == "both":
                     errors = _combined_meter_errors(item)
                     if errors:
@@ -777,7 +893,7 @@ class _SetupWizardMixin:
                     for direction in ("consumption", "feed_in"):
                         if direction not in spec_directions:
                             item["deferred_direction_contracts"][direction] = self._setup_data.get(f"{direction}_contract_id")
-                            for key in (f"{direction}_entity", f"{direction}_power_entity", f"previous_{direction}_reading"):
+                            for key in (f"{direction}_entity", f"{direction}_power_entity", f"previous_{direction}_reading",f"{direction}_contract_id"):
                                 item.pop(key, None)
                     if "feed_in" not in spec_directions:
                         item.pop("feed_in_directions", None)
@@ -826,6 +942,12 @@ class _SetupWizardMixin:
             if errors:
                 return await self._show_reader_form(step_id=step_id, data_schema=self._setup_meter_schema(spec, exchange_prepared), errors=errors)
             self._record_reader_identity(item)
+            if not exchange_prepared:
+                # This is the first proven association of the configured source,
+                # not an assertion about the physical meter's earlier lifetime.
+                for d in spec_directions:
+                    if item.get(f"{d}_entity"):
+                        item[f"{d}_source_associated_at"] = dt_util.now().isoformat()
             self._setup_data["meters"].append(item)
             index += 1
             self._setup_data["meter_index"] = index
@@ -833,6 +955,10 @@ class _SetupWizardMixin:
                 return await self.async_step_setup_meter()
             return await self.async_step_setup_summary()
         return await self._show_reader_form(step_id=step_id, data_schema=self._setup_meter_schema(spec, bool(self._setup_data.get("exchange_prepared", False))))
+
+    async def async_step_setup_meter_manual(self, user_input=None):
+        """Localized step ID; use exactly the same schema and save path."""
+        return await self.async_step_setup_meter(user_input)
 
     async def async_step_setup_summary(self, user_input=None):
         """Read-only summary; the only write occurs after Fertigstellen."""
@@ -843,7 +969,12 @@ class _SetupWizardMixin:
             if getattr(self, "_setup_existing_entry", False):
                 # Preserve all existing records; only append newly staged IDs.
                 current = dict(self.config_entry.options)
-                merged = {}
+                from .contract_identity import used_ids
+                initial_ids = getattr(self, "_setup_original_contract_ids", {str(c["id"]) for c in current.get("contracts", []) if c.get("id")})
+                new_ids = {str(c["id"]) for c in staged.get("contracts", []) if c.get("id")} - initial_ids
+                if new_ids & used_ids(current):
+                    return self.async_abort(reason="exchange_preview_stale")
+                merged = {"contract_id_history": sorted(used_ids(current) | new_ids)}
                 for key in ("contracts", "meters", "contract_partners"):
                     raw_existing = current.get(key, [])
                     existing = [dict(item) for item in raw_existing if isinstance(item, dict)] if isinstance(raw_existing, list) else ([dict(raw_existing)] if isinstance(raw_existing, dict) else [])
@@ -885,6 +1016,11 @@ class _SetupWizardMixin:
                             candidate["meter_number"] = replacement_meter_number(reserved)
                             reserved.append(candidate.get("meter_number"))
                 if staged.get("exchange_prepared"):
+                    from .assignment_history import validate_ordinary_assignment_update
+                    try:
+                        validate_ordinary_assignment_update(current, {**current, **merged})
+                    except (ValueError, KeyError, TypeError):
+                        return self.async_abort(reason="assignment_locked")
                     candidate = next((item for item in merged["meters"] if str(item.get("id")) not in existing_ids and item.get("exchange_prepared")), None)
                     if candidate is None:
                         return self.async_abort(reason="exchange_preview_stale")
@@ -892,6 +1028,8 @@ class _SetupWizardMixin:
                     self._setup_replacement_number = candidate["meter_number"]
                     return await self.async_step_setup_exchange_success()
                 return await self._save(**merged)
+            from .contract_identity import used_ids
+            staged["contract_id_history"] = sorted(used_ids(staged))
             return self.async_create_entry(title="VerbrauchsMonitor", data={"initial_setup": staged})
         contracts = self._setup_data.get("contracts", [])
         meters = self._setup_data.get("meters", [])
@@ -918,7 +1056,8 @@ class _SetupWizardMixin:
 @install_navigation
 class VerbrauchsMonitorConfigFlow(_SetupWizardMixin, config_entries.ConfigFlow, domain=DOMAIN):
     """One integration-wide hub entry, not one entry per meter."""
-    VERSION = 2
+    VERSION = CONFIG_ENTRY_VERSION
+    MINOR_VERSION = CONFIG_ENTRY_MINOR_VERSION
 
     @staticmethod
     @callback
@@ -931,7 +1070,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     """Grouped central administration for contracts, meters, billing and database."""
     async def async_step_init(self, user_input=None):
         """Show and process the initial contract and meter management menu."""
-        return self.async_show_menu(step_id="init", menu_options=["contracts", "meters", "meter_exchange_menu", "billing", "settlement", "forecast", "data_management", "about"])
+        return self.async_show_menu(step_id="init", menu_options=["contracts", "meter_type", "billing", "settlement", "forecast", "data_management", "about"])
 
     @staticmethod
     def _normalize_setup_direction(raw_direction):
@@ -981,6 +1120,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     async def async_step_setup_wizard(self, user_input=None):
         """Select regular meter setup or preparation of a replacement."""
         if user_input is None:
+            self._setup_acquisition = "automatic"
             return self.async_show_form(
                 step_id="setup_wizard",
                 data_schema=self._setup_wizard_schema(),
@@ -997,8 +1137,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             )
 
         if "setup_action" in user_input:
-            if user_input["setup_action"] not in ("new", "exchange"):
+            if user_input["setup_action"] not in ("new", "new_manual", "exchange"):
                 return self.async_show_form(step_id="setup_wizard", data_schema=self._setup_wizard_schema(), errors={"base": "invalid_setup_direction"})
+            self._setup_acquisition = "manual" if user_input["setup_action"] == "new_manual" else "automatic"
             user_input = {"exchange_prepared": user_input["setup_action"] == "exchange"}
         if not user_input.get("exchange_prepared") and "directions" not in user_input:
             return await self.async_step_setup_wizard_directions()
@@ -1028,6 +1169,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     f"got {type(raw_options).__name__}"
                 )
             self._setup_existing_entry = True
+            from .contract_identity import used_ids
+            self._setup_reserved_contract_ids = sorted(used_ids(options))
+            self._setup_original_contract_ids = {str(c["id"]) for c in options.get("contracts", []) if c.get("id")}
             self._setup_data = {
                 "directions": direction,
                 "contracts": self._setup_existing_records(options, "contracts"),
@@ -1153,7 +1297,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     def _setup_wizard_schema(self):
         """Choose the setup action directly, without a separate checkbox form."""
         return vol.Schema({vol.Required("setup_action", default="new"): selector.SelectSelector(selector.SelectSelectorConfig(options=[
-            {"value": "new", "label": self._labels("Neuen Stromzähler einrichten", "Configure a new electricity meter")},
+            {"value": "new", "label": self._labels("Neuen Stromzähler einrichten – Automatische Zählerablesung", "Configure a new electricity meter – Automatic reading")},
+            {"value": "new_manual", "label": self._labels("Neuen Stromzähler einrichten – Manuelle Zählerablesung", "Configure a new electricity meter – Manual reading")},
             {"value": "exchange", "label": self._labels("Stromzähler für einen Zählertausch vorbereiten", "Prepare a replacement electricity meter")},
         ], mode=selector.SelectSelectorMode.LIST, multiple=False))})
 
@@ -1198,6 +1343,16 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         The options-flow result is the authoritative persistence mechanism.
         """
         options = {**dict(self.config_entry.options), **changes}
+        from .assignment_history import validate_ordinary_assignment_update
+        try:
+            validate_ordinary_assignment_update(self.config_entry.options, options)
+            previous = {str(m.get('id')):m for m in self.config_entry.options.get('meters', [])}
+            for m in options.get('meters', []):
+                old = previous.get(str(m.get('id')))
+                if old and any(m.get(k)!=old.get(k) for k in ('physical_registers','source_transition_events')):
+                    raise ValueError('Protected register history')
+        except (ValueError, KeyError, TypeError):
+            return self.async_abort(reason="assignment_locked")
         # Outdoor illuminance is a hub-wide additional value, never meter-specific.
         if "meters" in options:
             options["meters"] = [
@@ -1212,9 +1367,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     async def async_step_contracts(self, user_input=None):
         """Choose an action once, then continue without asking for it again."""
         contracts = list(self.config_entry.options.get("contracts", []))
-        if not contracts and user_input is None:
+        if not contracts and not self.config_entry.options.get("retired_contracts") and user_input is None:
             self._contract_action = "new"
-            self._contract_edit_id = str(uuid.uuid4())
+            self._contract_edit_id = None
             self._contract_edit_data = {}
             self._contract_prices_direction_selected = False
             return await self.async_step_contract_wizard_identity()
@@ -1222,7 +1377,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             action = user_input.get("action", "new")
             self._contract_action = action
             if action == "new":
-                self._contract_edit_id = str(uuid.uuid4())
+                self._contract_edit_id = None
                 self._contract_edit_data = {}
                 self._contract_prices_direction_selected = False
                 return await self.async_step_contract_wizard_identity()
@@ -1236,6 +1391,11 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             {"value": "edit", "label": self._labels("Vertrag bearbeiten", "Edit contract")},
             {"value": "delete", "label": self._labels("Vertrag löschen", "Delete contract")},
         ]
+        if self.config_entry.options.get("contracts"):
+            actions[2:2] = [
+                {"value":"correct","label":self._labels("Tarifdaten korrigieren","Correct tariff data")},
+                {"value":"duplicate","label":self._labels("Vertrag duplizieren","Duplicate contract")},
+            ]
         return vol.Schema({vol.Required("action", default="new"): selector.SelectSelector(
             selector.SelectSelectorConfig(options=actions, mode=selector.SelectSelectorMode.DROPDOWN)
         )})
@@ -1244,28 +1404,287 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         """Select the contract for the previously chosen edit/delete action."""
         contracts = list(self.config_entry.options.get("contracts", []))
         action = getattr(self, "_contract_action", None)
-        if action not in ("edit", "delete"):
+        if action == "delete":
+            active = {str(c.get("id")) for c in contracts}
+            contracts.extend({**c, "_archived_display": True} for c in self.config_entry.options.get("retired_contracts", []) if str(c.get("id")) not in active)
+        if action not in ("edit", "delete", "correct", "duplicate"):
             return await self.async_step_contracts()
         if not contracts:
             return self.async_abort(reason="no_contracts")
         description = self._labels("Wähle den Vertrag aus, den du bearbeiten möchtest.", "Select the contract you want to edit.") if action == "edit" else self._labels("Wähle den Vertrag aus, den du löschen möchtest.", "Select the contract you want to delete.")
+        if action == "correct":
+            description = self._labels("Wähle den Vertrag für die Tarifkorrektur.","Select the contract for tariff correction.")
+        elif action == "duplicate":
+            description = self._labels("Wähle die Vorlage für den neuen Vertrag.","Select the template for the new contract.")
         if user_input is not None:
             selected = user_input.get("selected")
             if not selected or not any(c.get("id") == selected for c in contracts):
                 return self.async_show_form(step_id="contract_select", data_schema=self._contract_selection_schema(contracts), description_placeholders={"action_description": description}, errors={"base": "select_contract"})
             if action == "delete":
                 self._contract_delete_id = selected
-                return await self.async_step_contract_delete_confirm()
-            self._contract_edit_id = selected
-            self._contract_edit_data = dict(next(c for c in contracts if c.get("id") == selected))
+                return await self.async_step_contract_delete_mode()
+            source = next(c for c in contracts if c.get("id") == selected)
+            if action == "correct":
+                self._contract_correction_before = deepcopy(dict(self.config_entry.options))
+                self._contract_correction_source = deepcopy(source)
+                self._contract_correction_id = None
+                return await self.async_step_contract_tariff_period()
+            if action == "duplicate":
+                from .contract_identity import clone_defaults
+                self._contract_edit_id = None
+                self._contract_edit_data = clone_defaults(source, self.config_entry.options, self._labels(True,False))
+            else:
+                self._contract_edit_id = selected
+                self._contract_edit_data = dict(source)
             self._contract_prices_direction_selected = False
             return await self.async_step_contract_wizard_identity()
         return self.async_show_form(step_id="contract_select", data_schema=self._contract_selection_schema(contracts), description_placeholders={"action_description": description})
 
     def _contract_selection_schema(self, contracts):
         """Build the selector schema for choosing an existing contract."""
-        opts = [{"value": c["id"], "label": f'{c.get("name", self._labels("Vertrag", "Contract"))} ({c.get("contract_number", "")})'} for c in sorted(contracts, key=_direction_order)]
-        return vol.Schema({vol.Required("selected", default=opts[0]["value"]): _select(opts)})
+        opts = [{"value": c["id"], "label": f'{c.get("name", self._labels("Vertrag", "Contract"))} ({c.get("contract_number", "")})' + (self._labels(" (archiviert)", " (archived)") if c.get("_archived_display") else "")} for c in sorted(contracts, key=_direction_order)]
+        if getattr(self,"_contract_action",None) in ("correct","duplicate"):
+            opts.insert(0, {"value":"__vm_no_selection__", "label":self._labels("Bitte Vertrag auswählen", "Please select a contract")})
+            marker = vol.Required("selected", default="__vm_no_selection__")
+        else:
+            marker = vol.Required("selected", default=opts[0]["value"])
+        return vol.Schema({marker: _select(opts)})
+
+    async def async_step_contract_tariff_period(self, user_input=None):
+        """One dropdown of current and past billing periods for the selected contract."""
+        from .tariff_correction import periods
+        try:
+            available = periods(self._contract_correction_source, dt_util.now().date())
+        except (ValueError, TypeError, ArithmeticError):
+            available = []
+        choices = [{"value":a.isoformat()+"|"+b.isoformat(),
+                    "label":self._labels(a.strftime("%d.%m.%Y")+" – "+b.strftime("%d.%m.%Y"),a.isoformat()+" – "+b.isoformat())} for a,b in available]
+        if not choices:
+            return self.async_abort(reason="no_settlements")
+        if user_input and user_input.get("period") in {c["value"] for c in choices}:
+            self._contract_correction_period = user_input["period"].split("|")
+            return await self.async_step_contract_tariff_segments()
+        return self.async_show_form(step_id="contract_tariff_period",
+                                    data_schema=vol.Schema({vol.Required("period", default="__vm_no_selection__"):_select([{"value":"__vm_no_selection__","label":self._labels("Bitte Abrechnungszeitraum auswählen","Please select a billing period")},*choices])}), errors={"base":"invalid_billing_period"} if user_input is not None else {})
+
+    def _contract_tariff_date_label(self, start, end):
+        from .media import long_date
+        german=self._labels(True,False)
+        return long_date(date.fromisoformat(str(start)),german)+" – "+long_date(date.fromisoformat(str(end)),german)
+
+    async def async_step_contract_tariff_segments(self, user_input=None):
+        """Choose individual uniform tariff spans."""
+        from datetime import timedelta
+        from .tariff_correction import segments, fields_for, value_at, price_basis
+        start,end = self._contract_correction_period
+        contract = self._contract_correction_source
+        try:
+            spans = list(segments(contract,date.fromisoformat(start),date.fromisoformat(end)))
+        except (ValueError,TypeError,ArithmeticError):
+            return self.async_abort(reason="tariff_correction_evidence")
+        choices = []
+        pages = {}
+        for a,b,row in spans:
+            first,last = a.isoformat(),(b-timedelta(days=1)).isoformat()
+            key = first+"|"+last
+            pages[key] = (first,last)
+            choices.append({"value":key,"label":self._contract_tariff_date_label(first,last)})
+        schema=vol.Schema({vol.Required("segments", default=[]):selector.SelectSelector(selector.SelectSelectorConfig(
+            options=choices,mode=selector.SelectSelectorMode.DROPDOWN,multiple=True,custom_value=False))})
+        if user_input is not None:
+            chosen=user_input.get("segments",[])
+            if not isinstance(chosen,list) or not chosen or len(set(chosen))!=len(chosen) or set(chosen)-set(pages):
+                return self.async_show_form(step_id="contract_tariff_segments",data_schema=schema,errors={"base":"tariff_select_segments"})
+            self._contract_correction_pages=[pages[k] for k in sorted(chosen)]
+            self._contract_correction_index=0
+            self._contract_correction_edits=[]
+            return await self.async_step_contract_tariff_fields()
+        return self.async_show_form(step_id="contract_tariff_segments",data_schema=schema)
+
+    def _contract_tariff_label(self,key):
+        labels={
+            "vat_rate":("Mehrwertsteuer (%)","VAT (%)"),
+            "purchase_price_net":("Arbeitspreis (ct/kWh)","Energy price (ct/kWh)"),
+            "base_price_net":("Grundpreis (€/Jahr)","Annual base price (€/year)"),
+            "feed_in_price_net":("Einspeisevergütung (ct/kWh)","Feed-in tariff (ct/kWh)"),
+            "feed_in_base_price_net":("Grundpreis Einspeisung (€/Jahr)","Annual feed-in base price (€/year)"),
+        }
+        return self._labels(*labels[key])
+
+    def _contract_tariff_page(self):
+        a,b=self._contract_correction_pages[self._contract_correction_index]
+        return {"period":self._contract_tariff_date_label(a,b),
+                "page":str(self._contract_correction_index+1),
+                "pages":str(len(self._contract_correction_pages))}
+
+    async def async_step_contract_tariff_fields(self,user_input=None):
+        """Select price types explicitly; unchanged types are never overwritten."""
+        from .tariff_correction import fields_for
+        allowed=fields_for(self._contract_correction_source)
+        schema=vol.Schema({vol.Required("price_fields", default=[]):selector.SelectSelector(selector.SelectSelectorConfig(
+            options=[{"value":k,"label":self._contract_tariff_label(k)} for k in allowed],
+            mode=selector.SelectSelectorMode.DROPDOWN,multiple=True,custom_value=False))})
+        if user_input is not None:
+            fields=user_input.get("price_fields",[])
+            if not isinstance(fields,list) or not fields or set(fields)-set(allowed) or len(set(fields))!=len(fields):
+                return self.async_show_form(step_id="contract_tariff_fields",data_schema=schema,
+                    description_placeholders=self._contract_tariff_page(),errors={"base":"invalid_tariff"})
+            self._contract_correction_fields=[k for k in allowed if k in fields]
+            return await self.async_step_contract_tariff_values()
+        return self.async_show_form(step_id="contract_tariff_fields",data_schema=schema,description_placeholders=self._contract_tariff_page())
+
+    async def async_step_contract_tariff_values(self,user_input=None):
+        """One page per selected time span; native back navigation keeps the draft."""
+        from .tariff_correction import segments, value_at, price_basis, entered_net
+        start,end=self._contract_correction_pages[self._contract_correction_index]
+        contract=self._contract_correction_source
+        spans=segments(contract,date.fromisoformat(start),date.fromisoformat(end))
+        fields={}
+        draft=user_input or {}
+        for field,val in (("correction_start",start),("correction_end",end)):
+            fields[vol.Required(field,default=draft.get(field,val))]=selector.DateSelector(selector.DateSelectorConfig())
+        row=spans[0][2]
+        for key in self._contract_correction_fields:
+            gross=price_basis(row,key,contract)
+            value=value_at(row,key)
+            if gross:
+                value *= 1 + value_at(row,"vat_rate") / 100
+            # Validated user inputs retain at most six places; original exact
+            # net is retained if its displayed representation is unchanged.
+            default=format(value.quantize(Decimal("0.000001"),rounding=ROUND_HALF_UP).normalize(),"f")
+            default=self._labels(default.replace(".",","),default)
+            fields[vol.Required(key,default=draft.get(key,default))]=str
+            if key!="vat_rate":
+                fields[vol.Required(key+"_gross",default=draft.get(key+"_gross",gross))]=bool
+            fields[vol.Required("adopt_"+key,default=draft.get("adopt_"+key,True))]=bool
+        schema=vol.Schema(fields)
+        if user_input is not None:
+            errors={}
+            try:
+                first=date.fromisoformat(str(draft.get("correction_start",start))).isoformat()
+                last=date.fromisoformat(str(draft.get("correction_end",end))).isoformat()
+                if not start<=first<=last<=end:
+                    raise ValueError
+            except (ValueError,TypeError):
+                errors["base"]="invalid_billing_period"
+            values,adopt,basis={},{},{}
+            try:
+                vat=Decimal(str(_parse_tariff_input(draft["vat_rate"]))) if "vat_rate" in self._contract_correction_fields else value_at(row,"vat_rate")
+                if not 0<=vat<=100:
+                    raise ValueError
+            except (ValueError,TypeError,ArithmeticError,KeyError):
+                errors["vat_rate"]="invalid_tariff"
+                vat=value_at(row,"vat_rate")
+            for key in self._contract_correction_fields:
+                try:
+                    raw=draft.get(key)
+                    if raw is None or not str(raw).strip():
+                        raise ValueError
+                    value=Decimal(str(_parse_tariff_input(raw)))
+                    gross=bool(draft.get(key+"_gross",False)) if key!="vat_rate" else False
+                    value=entered_net(row,key,value,gross,vat)
+                    if value!=value_at(row,key) or (key!="vat_rate" and gross!=price_basis(row,key,contract)):
+                        values[key]=str(value)
+                        if key!="vat_rate":
+                            basis[key]=gross
+                        if draft.get("adopt_"+key,True):
+                            adopt[key]=True
+                except (ValueError,TypeError,ArithmeticError):
+                    errors[key]="invalid_tariff"
+            if not errors:
+                if values:
+                    self._contract_correction_edits.append({"start":first,"end":last,"values":values,"adopt":list(adopt),"basis":basis})
+                self._contract_correction_index+=1
+                if self._contract_correction_index<len(self._contract_correction_pages):
+                    return await self.async_step_contract_tariff_fields()
+                return await self.async_step_contract_tariff_confirm()
+            return self.async_show_form(step_id="contract_tariff_values",data_schema=schema,
+                description_placeholders=self._contract_tariff_page(),errors=errors)
+        return self.async_show_form(step_id="contract_tariff_values",data_schema=schema,description_placeholders=self._contract_tariff_page())
+
+    async def async_step_contract_tariff_confirm(self,user_input=None):
+        """Preview and commit all selected edits together, or change nothing."""
+        from .tariff_correction import plan, MODE
+        from .database import load_data
+        edits=self._contract_correction_edits
+        if not edits:
+            return await self.async_step_contract_save_success()
+        before=self._contract_correction_before
+        command={"contract_id":str(self._contract_correction_source["id"]),
+            "start":self._contract_correction_period[0],"end":self._contract_correction_period[1],
+            "today":dt_util.now().date().isoformat(),"edits":edits}
+        ident=getattr(self,"_contract_correction_id",None) or str(uuid.uuid4())
+        self._contract_correction_id=ident
+        details="\n".join(self._contract_tariff_date_label(e["start"],e["end"])+": "+", ".join(
+            self._contract_tariff_label(k)+" = "+self._labels(v.replace(".",","),v)+(self._labels(" netto"," net") if k!="vat_rate" else "") for k,v in e["values"].items()) for e in edits)
+        errors={}
+        try:
+            if dict(self.config_entry.options)!=before:
+                raise ValueError
+            ledger=await async_database_job(self.hass,load_data,self.hass)
+            after, originals, _=await self.hass.async_add_executor_job(plan,before,ledger,command,ident)
+            details+="\n"+self._labels("Ersatzabrechnungen: ","Replacement settlements: ")+str(len(originals))
+            if user_input and user_input.get("confirm") is True:
+                await self._commit_register_change(before,after,ident,MODE)
+                return await self.async_step_contract_save_success()
+        except (ValueError,KeyError,TypeError,ArithmeticError,OSError,SQLiteError):
+            errors["base"]="tariff_correction_evidence"
+        return self.async_show_form(step_id="contract_tariff_confirm",
+            data_schema=vol.Schema({vol.Required("confirm",default=False):bool}),
+            description_placeholders={"details":details},errors=errors)
+
+    async def async_step_contract_delete_mode(self, user_input=None):
+        """Choose archival (default) or explicitly confirmed permanent removal."""
+        cid = getattr(self, "_contract_delete_id", None)
+        options = self.config_entry.options
+        active = next((c for c in options.get("contracts", []) if c.get("id") == cid), None)
+        archived = next((c for c in options.get("retired_contracts", []) if c.get("id") == cid), None)
+        if active is None and archived is None:
+            return await self.async_step_contract_select()
+        if active is None:
+            return await self.async_step_contract_purge_confirm()
+        choices = [{"value": "archive", "label": self._labels("Vertrag archivieren", "Archive contract")},
+                   {"value": "purge", "label": self._labels("Vertrag inkl. sämtlichen Daten löschen", "Delete contract and all its data")}]
+        if user_input and user_input.get("delete_mode") == "archive":
+            return await self.async_step_contract_delete_confirm()
+        if user_input and user_input.get("delete_mode") == "purge":
+            return await self.async_step_contract_purge_confirm()
+        return self.async_show_form(step_id="contract_delete_mode", data_schema=vol.Schema({vol.Required("delete_mode", default="__vm_no_selection__"): _select([{"value":"__vm_no_selection__","label":self._labels("Aktion auswählen","Select action")},*choices])}))
+
+    async def async_step_contract_purge_confirm(self, user_input=None):
+        """Require exact localized text, independently of the frontend button."""
+        from .database import purge_unreferenced_contract, purge_recovery_options
+        from .backup_gate import gate_for, finish_operation
+        from .exchange_recovery import snapshot_entries, exchange_lock
+        cid = getattr(self, "_contract_delete_id", None)
+        options = self.config_entry.options
+        contract = next((c for key in ("contracts", "retired_contracts") for c in options.get(key, []) if c.get("id") == cid), None)
+        if contract is None:
+            return await self.async_step_contract_select()
+        german = self._labels(True, False)
+        token = self._labels("Löschen", "Delete")
+        errors = {}
+        if user_input is not None:
+            if not isinstance(user_input.get("confirm_text"), str) or user_input["confirm_text"].strip().casefold() != token.casefold():
+                errors["base"] = "contract_purge_confirmation"
+            else:
+                try:
+                    async with exchange_lock(self.hass, self.config_entry.entry_id):
+                        async with gate_for(self.hass).operation():
+                            from functools import partial
+                            await finish_operation(self.hass.async_add_executor_job(partial(purge_unreferenced_contract, self.hass, self.config_entry.entry_id, cid, snapshot_entries(self.hass), token, german=german)))
+                            result = purge_recovery_options(self.config_entry.options, [cid])
+                            self.hass.config_entries.async_update_entry(self.config_entry, options=result)
+                except ValueError as err:
+                    errors["base"] = str(err) if str(err) in {"contract_purge_history", "contract_not_found", "contract_purge_confirmation"} else "database_error"
+                except (OSError, SQLiteError):
+                    _LOGGER.exception("VerbrauchsMonitor: endgültige Vertragslöschung fehlgeschlagen")
+                    errors["base"] = "database_error"
+                else:
+                    self._contract_delete_id = None
+                    return await self.async_step_contract_delete_success()
+        return self.async_show_form(step_id="contract_purge_confirm", data_schema=vol.Schema({vol.Required("confirm_text", default=""): selector.TextSelector(selector.TextSelectorConfig())}),
+            errors=errors, description_placeholders={"contract": str(contract.get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")), "word": token})
 
     async def async_step_contract_delete_confirm(self, user_input=None):
         """Require a separate confirmation before deleting a contract."""
@@ -1273,16 +1692,36 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             if user_input.get("confirm") is not True:
                 return self.async_show_form(step_id="contract_delete_confirm", data_schema=self._reset_confirm_schema(), errors={"base": "reset_confirmation_required"})
             selected = getattr(self, "_contract_delete_id", None)
-            current = self.config_entry.options.get("contracts", [])
-            if not selected or not any(c.get("id") == selected for c in current):
-                return await self.async_step_contracts()
-            if any(m.get(key) == selected for m in self.config_entry.options.get("meters", []) for key in ("contract_id", "consumption_contract_id", "feed_in_contract_id")):
-                return self.async_abort(reason="contract_in_use")
-            contracts = [c for c in current if c.get("id") != selected]
-            self.hass.config_entries.async_update_entry(self.config_entry, options={**dict(self.config_entry.options), "contracts": contracts})
+            from .backup_gate import gate_for
+            from .exchange_recovery import exchange_lock
+            from copy import deepcopy
+            # Serialize with assignment changes and physical/logical exchanges.
+            async with exchange_lock(self.hass, self.config_entry.entry_id), gate_for(self.hass).operation():
+                options = dict(self.config_entry.options)
+                current = options.get("contracts", [])
+                if not selected or not any(c.get("id") == selected for c in current):
+                    return await self.async_step_contracts()
+                from .assignment_history import retirement_complete
+                if any(m.get(key) == selected for m in options.get("meters", [])
+                       if not retirement_complete(m)
+                       for key in ("contract_id", "consumption_contract_id", "feed_in_contract_id")) or any(
+                        selected in (m.get("deferred_direction_contracts") or {}).values()
+                        for m in options.get("meters", [])):
+                    return self.async_abort(reason="contract_in_use")
+                contracts = [c for c in current if c.get("id") != selected]
+                # Remove from active configuration, not from historical records.
+                archived = {str(c["id"]): c for c in options.get("retired_contracts", []) if c.get("id")}
+                archived[str(selected)] = deepcopy(next(c for c in current if c.get("id") == selected))
+                self.hass.config_entries.async_update_entry(self.config_entry, options={**options,
+                    "contracts": contracts, "retired_contracts": list(archived.values())})
             self._contract_delete_id = None
-            return await self.async_step_contract_delete_success()
+            return await self.async_step_contract_archive_success()
         return self.async_show_form(step_id="contract_delete_confirm", data_schema=vol.Schema({vol.Required("confirm", default=False): bool}))
+
+    async def async_step_contract_archive_success(self, user_input=None):
+        if user_input is not None:
+            return await self.async_step_init()
+        return self.async_show_form(step_id="contract_archive_success", data_schema=vol.Schema({}))
 
     async def async_step_contract_delete_success(self, user_input=None):
         """Acknowledge deletion without closing the configuration dialog."""
@@ -1320,6 +1759,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             if not str(user_input.get("provider", "")).strip() or not str(user_input.get("name", "")).strip() or not str(user_input.get("contract_number", "")).strip():
                 return self.async_show_form(step_id="contract_wizard_identity", data_schema=self._contract_identity_schema(user_input), errors={"base": "required_identity"})
             identity = {**data, **user_input}
+            if "service_location" in user_input:
+                identity["service_location"] = str(user_input["service_location"] or "").strip()
             try:
                 identity["contract_start"] = date.fromisoformat(str(user_input.get("contract_start") or "")).isoformat()
             except ValueError:
@@ -1328,26 +1769,22 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     data_schema=self._contract_identity_schema(identity),
                     errors={"contract_start": "invalid_contract_start"},
                 )
-            if getattr(self, "_contract_action", None) == "new" and not identity.get("contract_switch_prepared"):
-                identity.pop("contract_switch_prepared", None)
             identity["contract_end"] = user_input.get("contract_end") or None
             if getattr(self, "_contract_action", None) == "new":
                 identity["billing_period_start"] = identity["contract_start"]
             else:
                 identity["billing_period_start"] = user_input.get("billing_period_start") or None
+            errors = validate_contract_dates(identity)
+            if errors:
+                return self.async_show_form(step_id="contract_wizard_identity", data_schema=self._contract_identity_schema(identity), errors=errors)
             try:
-                months = max(1, int(identity.get("billing_period_months", 12) or 12))
+                months = editable_billing_duration(identity, data.get("billing_period_months", 12))
                 identity["billing_period_months"] = months
-                start_text = identity.get("billing_period_start") or identity.get("billing_start") or identity.get("contract_start")
+                start_text = identity.get("billing_period_start") or identity.get("contract_start")
                 if start_text:
                     start_date = date.fromisoformat(str(start_text)[:10])
-                    from calendar import monthrange
-                    # Preserve the day where possible; otherwise use the month's last day.
-                    end_month_index = start_date.month - 1 + months
-                    end_year = start_date.year + end_month_index // 12
-                    end_month = end_month_index % 12 + 1
                     from datetime import timedelta
-                    end_date = date(end_year, end_month, min(start_date.day, monthrange(end_year, end_month)[1])) - timedelta(days=1)
+                    end_date = billing_boundary(start_date, months) - timedelta(days=1)
                     identity["billing_period_end"] = end_date.isoformat()
                     identity["billing_end"] = end_date.isoformat()
                 identity["billing_start"] = identity.get("billing_period_start")
@@ -1365,12 +1802,11 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         """Build step-one fields and preserve values while editing a contract."""
         data = data or {}
         fields = {}
-        if getattr(self, "_contract_action", None) == "new":
-            fields[vol.Optional("contract_switch_prepared", default=data.get("contract_switch_prepared", False))] = bool
         fields.update({
             vol.Required("provider", default=str(data.get("provider", ""))): str,
             vol.Required("name", default=str(data.get("name", ""))): str,
             vol.Required("contract_number", default=data.get("contract_number", "")): str,
+            vol.Optional("service_location", default=data.get("service_location", "")): str,
         })
         start_default = _date_default(data.get("contract_start"))
         if not start_default and getattr(self, "_contract_action", None) == "new":
@@ -1378,57 +1814,109 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             start_default = date(today.year + (today.month == 12), today.month % 12 + 1, 1).isoformat()
         start_marker = vol.Required("contract_start", default=start_default) if start_default else vol.Required("contract_start")
         fields[start_marker] = selector.DateSelector(selector.DateSelectorConfig())
-        for key in (("contract_end",) if getattr(self, "_contract_action", None) == "new" else ("contract_end", "billing_period_start")):
-            stored = data.get(key) or (data.get("billing_start") if key == "billing_period_start" else None)
-            default = _date_default(stored)
-            marker = vol.Optional(key, default=default) if default else vol.Optional(key)
-            fields[marker] = selector.DateSelector(selector.DateSelectorConfig())
-        # The billing-period duration belongs immediately below its start date.
-        fields[vol.Required("billing_period_months", default=data.get("billing_period_months", 12))] = _num(1, 1200, 1)
-        return vol.Schema(fields)
+        end_default = _date_default(data.get("contract_end"))
+        fields[vol.Optional("contract_end", default=end_default) if end_default else vol.Optional("contract_end")] = selector.DateSelector(selector.DateSelectorConfig())
+        # The user-approved order places the duration immediately after the end.
+        fields[vol.Required("billing_period_months", default=data.get("billing_period_months", 12))] = _num(1, MAX_BILLING_PERIOD_MONTHS, 1)
+        if getattr(self, "_contract_action", None) != "new":
+            billing_default = _date_default(data.get("billing_period_start") or data.get("billing_start"))
+            fields[vol.Optional("billing_period_start", default=billing_default) if billing_default else vol.Optional("billing_period_start")] = selector.DateSelector(selector.DateSelectorConfig())
+        return _BillingFormSchema(fields)
 
     def _next_period_price_defaults(self, contract):
-        """Format pending and current prices using the existing VAT choices."""
+        """Show valid next-period values, or the current price if no change exists."""
+        from .pricing import normalize_next_period_tariff
+        contract = normalize_next_period_tariff(contract)
         pending = (contract.get("next_period_tariff") or {}).get("prices", {})
         factor = Decimal(1) + Decimal(str(contract.get("vat_rate", 19) or 0)) / 100
-        return {
-            f"next_{name}_input": format_tariff_de(
-                Decimal(str(pending.get(f"{name}_net", contract.get(f"{name}_net") or 0)))
-                * (factor if contract.get(f"{name}_includes_vat") else 1)
-            )
-            for name in ("base_price", "purchase_price")
-        }
+        names = []
+        pure_feed = contract_billing_directions(contract) == {"feed_in"}
+        if contract.get("primary_billing_type", "consumption") == "consumption" or contract.get("secondary_billing_type") == "consumption":
+            names.extend(("base_price", "purchase_price"))
+        elif pure_feed:
+            names.append("base_price")
+        if contract.get("primary_billing_type") == "feed_in" or contract.get("secondary_billing_type") == "feed_in":
+            names.append("feed_in_price")
+        result = {}
+        for name in names:
+            key = "feed_in_base_price_net" if pure_feed and name == "base_price" else f"{name}_net"
+            raw = pending.get(key)
+            selected = contract.get(key, 0) if raw in (None, "") else raw
+            try:
+                value = Decimal(str(selected))
+                if not value.is_finite() or value < 0:
+                    raise ValueError("Invalid pending tariff")
+            except (InvalidOperation, ValueError, TypeError):
+                # Display invalid legacy text so the user can explicitly clear
+                # or correct it; do not make the entire wizard inaccessible.
+                result[f"next_{name}_input"] = "" if selected is None else str(selected)
+                continue
+            includes = contract.get(f"{name}_includes_vat", name == "feed_in_price")
+            formatter = format_feed_in_tariff_de if name == "feed_in_price" else format_tariff_de
+            result[f"next_{name}_input"] = formatter(value * (factor if includes else 1))
+        return result
 
     def _stage_next_period_prices(self, merged, original, user_input, today):
-        """Record explicit price differences for the next recurring boundary."""
-        defaults = self._next_period_price_defaults(original)
-        stored = (original.get("next_period_tariff") or {}).get("prices", {})
+        """Keep exact valid net prices; blank fields mean carry current prices forward.
+
+        Only changed prices require a scheduled record. Omitted inputs preserve an
+        existing valid schedule; explicitly cleared inputs cancel that difference.
+        Zero cannot replace an ongoing tariff unless a contract end exists.
+        Legacy zero placeholders are normalized before comparing UI defaults.
+        """
+        from datetime import timedelta
+        from .pricing import normalize_next_period_tariff, valid_contract_end
+        normalized = normalize_next_period_tariff({**original, "contract_end": merged.get("contract_end")})
+        defaults = self._next_period_price_defaults(normalized)
+        stored = (normalized.get("next_period_tariff") or {}).get("prices", {})
         factor = Decimal(1) + Decimal(str(merged.get("vat_rate", 19) or 0)) / 100
         prices = {}
-        for name in ("base_price", "purchase_price"):
-            field, net_key = f"next_{name}_input", f"{name}_net"
+        names = self._next_period_price_defaults(merged).keys()
+        for field in names:
+            name = field.removeprefix("next_").removesuffix("_input")
+            net_key = "feed_in_base_price_net" if contract_billing_directions(merged) == {"feed_in"} and name == "base_price" else f"{name}_net"
+            current = Decimal(str(merged.get(net_key, 0)))
             raw = user_input.get(field)
-            if raw is None or not str(raw).strip():
-                continue
-            value = Decimal(str(_parse_tariff_input(raw)))
-            if net_key not in stored and value == Decimal(defaults[field].replace(",", ".")):
-                continue
-            if merged.get(f"{name}_includes_vat"):
-                value /= factor
-            value = value.quantize(Decimal("0.000000000001"), rounding=ROUND_HALF_UP)
-            if value != Decimal(str(merged[net_key])):
+            if field not in user_input:
+                value = Decimal(str(stored.get(net_key, current))) if stored.get(net_key) not in (None, "") else current
+            elif raw is None or not str(raw).strip():
+                value = current
+            else:
+                entered = Decimal(str(_parse_tariff_input(raw)))
+                if entered == 0 and current != 0 and not valid_contract_end(merged):
+                    raise ValueError("Zero future tariff requires contract end")
+                old_default = defaults.get(field)
+                try:
+                    previous_display = Decimal(old_default.replace(",", ".")) if old_default else None
+                except InvalidOperation:
+                    previous_display = None
+                if previous_display is not None and previous_display.is_finite() and entered == previous_display:
+                    # No explicit change: carry the edited current price, or
+                    # preserve the exact previously scheduled net amount.
+                    value = Decimal(str(stored[net_key])) if stored.get(net_key) not in (None, "") else current
+                else:
+                    value = entered / factor if merged.get(f"{name}_includes_vat", name == "feed_in_price") else entered
+                    value = value.quantize(Decimal("0.000000000001"), rounding=ROUND_HALF_UP)
+            if not value.is_finite() or value < 0:
+                raise ValueError("Invalid next period tariff")
+            if value == 0 and current != 0 and not valid_contract_end(merged):
+                raise ValueError("Zero future tariff requires contract end")
+            if value != current:
                 prices[net_key] = str(value)
         merged.pop("next_period_tariff", None)
         if prices:
-            from datetime import timedelta
-
-            start, end = settlement_periods(merged, today)["interim"]
+            # Future contracts have no current period yet; use their first day.
+            anchor = date.fromisoformat(str(merged.get("billing_period_start") or merged.get("billing_start") or merged.get("contract_start")))
+            periods = settlement_periods(merged, max(today, anchor))
+            start, end = periods.get("interim") or periods["annual"]
             effective = (end + timedelta(days=1)).isoformat()
             if merged.get("contract_end") and effective > str(merged["contract_end"])[:10]:
+                # A zero entered for an ending contract is a marker, not a
+                # tariff extending beyond the actual contractual end.
+                if all(Decimal(value) == 0 for value in prices.values()):
+                    return
                 raise ValueError("No following contract period")
-            merged["next_period_tariff"] = {
-                "effective_from": effective, "previous_period_start": start.isoformat(), "prices": prices,
-            }
+            merged["next_period_tariff"] = {"effective_from": effective, "previous_period_start": start.isoformat(), "prices": prices}
 
     async def async_step_contract_wizard_prices(self, user_input=None):
         """Wizard step 2: billing areas and all prices; saving finishes the wizard."""
@@ -1440,6 +1928,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 vat = Decimal(str(merged.get("vat_rate", 19) or 0))
                 factor = Decimal(1) + vat / Decimal(100)
                 secondary = merged.get("secondary_billing_type", "")
+                if primary not in ("consumption", "feed_in") or secondary not in ("", None, "consumption", "feed_in") or not vat.is_finite() or not 0 <= vat <= 100:
+                    raise ValueError("invalid_contract_type_or_vat")
                 has_consumption = primary == "consumption" or secondary == "consumption"
                 has_feed_in = primary == "feed_in" or secondary == "feed_in"
 
@@ -1458,6 +1948,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 # their VAT checkbox. Persisted values remain net; defaults are
                 # converted back to the selected input representation below.
                 if has_consumption:
+                    merged.pop("feed_in_base_price_net", None)
                     for source, target, includes in (("base_price_input", "base_price_net", "base_price_includes_vat"), ("purchase_price_input", "purchase_price_net", "purchase_price_includes_vat"), ("monthly_advance_input", "monthly_advance", "monthly_advance_includes_vat")):
                         merged[target] = net_input(merged.get(source, 0), target, merged.get(includes), format_tariff_de)
                 else:
@@ -1469,6 +1960,10 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     merged["feed_in_monthly_advance"] = str(net_advance.quantize(Decimal("0.000000000001"), rounding=ROUND_HALF_UP))
                     merged.pop("monthly_advance", None)
                     merged["base_price_net"] = 0.0
+                    # Explicitly entered independent fee; never inherit a legacy
+                    # consumption base price from a formerly mixed contract.
+                    if "base_price_input" in user_input:
+                        merged["feed_in_base_price_net"] = net_input(merged["base_price_input"], "feed_in_base_price_net", merged.get("base_price_includes_vat"), format_tariff_de)
                     merged.pop("purchase_price_net", None)
                 if has_feed_in:
                     merged["feed_in_price_net"] = net_input(
@@ -1491,16 +1986,42 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             # from the authoritative stored amount and VAT flag.
             for transient in ("base_price_input", "purchase_price_input", "monthly_advance_input", "feed_in_price_input"):
                 merged.pop(transient, None)
-            contract_id = getattr(self, "_contract_edit_id", str(uuid.uuid4()))
+            contract_id = getattr(self, "_contract_edit_id", None)
+            allocating = contract_id is None
+            if allocating:
+                from .contract_identity import allocate
+                contract_id = allocate(self.config_entry.options, merged.get("copied_from_contract_id"))
             merged["id"] = contract_id
             contracts = list(self.config_entry.options.get("contracts", []))
             previous = next((item for item in contracts if item.get("id") == contract_id), {})
+            # A linked direction cannot disappear as a side effect of changing
+            # a contract's type. The meter assignment must be resolved first.
+            supported = {d for d, enabled in (("consumption", has_consumption), ("feed_in", has_feed_in)) if enabled}
+            if previous:
+                for meter in self.config_entry.options.get("meters", []):
+                    for direction, assigned in self._advance_change_contracts(meter).items():
+                        if assigned.get("id") == contract_id and direction not in supported:
+                            return self.async_show_form(step_id="contract_wizard_prices", data_schema=self._contract_prices_schema(merged, preserve_inputs=True), errors={"base": "contract_in_use"})
+            if previous:
+                from .assignment_history import validate_contract_edit
+                try:
+                    validate_contract_edit(self.config_entry.options.get("meters", []), merged)
+                except (ValueError, KeyError, TypeError, ArithmeticError):
+                    return self.async_show_form(step_id="contract_wizard_prices", data_schema=self._contract_prices_schema(merged, preserve_inputs=True), errors={"base": "assignment_contract_period_conflict"})
+            if "contract_type" in merged:
+                merged["contract_type"] = primary
             merged.pop("tariff_effective_from", None)  # Discard obsolete form data on legacy entries.
             history = update_tariff_history(previous, merged)
+            if previous:
+                from .tariff_correction import prospective_history
+                try:
+                    history = prospective_history(previous, merged, dt_util.now().date(), self.config_entry.options.get("meters", []))
+                except (ValueError, KeyError, TypeError, ArithmeticError):
+                    return self.async_show_form(step_id="contract_wizard_prices", data_schema=self._contract_prices_schema(merged), errors={"base":"tariff_correction_evidence"})
             if history:
                 merged["tariffs"] = history
-            next_fields = ("next_base_price_input", "next_purchase_price_input")
-            if has_consumption and any(field in user_input for field in next_fields):
+            next_fields = ("next_base_price_input", "next_purchase_price_input", "next_feed_in_price_input")
+            if any(field in user_input for field in next_fields) or previous.get("next_period_tariff"):
                 try:
                     self._stage_next_period_prices(merged, data, user_input, dt_util.now().date())
                 except (KeyError, ValueError, ArithmeticError, OverflowError):
@@ -1509,13 +2030,22 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                         data_schema=self._contract_prices_schema(merged, preserve_inputs=True),
                         errors={"base": "invalid_next_period_tariff"},
                     )
-            elif not has_consumption:
-                merged.pop("next_period_tariff", None)
+            from .pricing import effective_next_prices
+            try:
+                effective_next_prices(merged)
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                return self.async_show_form(step_id="contract_wizard_prices", data_schema=self._contract_prices_schema(merged, preserve_inputs=True), errors={"base": "invalid_next_period_tariff"})
             for field in next_fields:
                 merged.pop(field, None)
             contracts = [item for item in contracts if item.get("id") != contract_id] + [merged]
             try:
-                self.hass.config_entries.async_update_entry(self.config_entry, options={**dict(self.config_entry.options), "contracts": contracts})
+                from .assignment_history import validate_ordinary_assignment_update
+                draft = {**dict(self.config_entry.options), "contracts": contracts}
+                if allocating:
+                    from .contract_identity import used_ids
+                    draft["contract_id_history"] = sorted(used_ids(self.config_entry.options) | {contract_id})
+                validate_ordinary_assignment_update(self.config_entry.options, draft)
+                self.hass.config_entries.async_update_entry(self.config_entry, options=draft)
                 return await self.async_step_contract_save_success()
             except Exception:  # noqa: BLE001 - do not discard entered values on a save failure
                 _LOGGER.exception("VerbrauchsMonitor: Fehler beim Speichern des Vertrags (contract_id=%s)", contract_id)
@@ -1562,9 +2092,22 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 vol.Required("monthly_advance_input", default=format_tariff_de(input_value("monthly_advance_input", "monthly_advance", "monthly_advance_includes_vat", True))): str,
                 vol.Required("monthly_advance_includes_vat", default=data.get("monthly_advance_includes_vat", True)): bool,
             })
+        if has_feed_in and not has_consumption:
+            next_prices = self._next_period_price_defaults(data)
+            if preserve_inputs and "next_base_price_input" in data:
+                next_prices["next_base_price_input"] = data["next_base_price_input"]
+            fields.update({
+                vol.Required("base_price_input", default=format_tariff_de(input_value("base_price_input", "feed_in_base_price_net", "base_price_includes_vat", False))): str,
+                vol.Optional("next_base_price_input", default=next_prices.get("next_base_price_input", "0,00")): str,
+                vol.Required("base_price_includes_vat", default=data.get("base_price_includes_vat", False)): bool,
+            })
         if has_feed_in:
+            next_prices = self._next_period_price_defaults(data)
+            if preserve_inputs and "next_feed_in_price_input" in data:
+                next_prices["next_feed_in_price_input"] = data["next_feed_in_price_input"]
             fields.update({
                 vol.Required("feed_in_price_input", default=format_feed_in_tariff_de(input_value("feed_in_price_input", "feed_in_price_net", "feed_in_price_includes_vat", True))): str,
+                vol.Optional("next_feed_in_price_input", default=next_prices["next_feed_in_price_input"]): str,
                 vol.Required("feed_in_price_includes_vat", default=data.get("feed_in_price_includes_vat", True)): bool,
                 vol.Required("monthly_advance_input", default=format_tariff_de(
                     input_value(
@@ -1583,23 +2126,61 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             })
         return vol.Schema(fields)
 
+    async def async_step_meter_type(self, user_input=None):
+        """Show only released media; electricity keeps the existing workflow."""
+        return self.async_show_menu(step_id="meter_type", menu_options=["meters"])
+
     async def async_step_meters(self, user_input=None):
         """Choose only the meter action; object selection is a separate step."""
-        all_meters = [dict(m) for m in self.config_entry.options.get("meters", [])]
+        from .media import is_released
+        all_meters = [dict(m) for m in self.config_entry.options.get("meters", []) if is_released(m)]
         if user_input is None:
             return self.async_show_form(
                 step_id="meters",
                 data_schema=self._meter_select_schema(all_meters, include_action=True),
+                description_placeholders={"vm_meter_action_groups": json.dumps(self._meter_action_groups(), ensure_ascii=False)},
             )
         action = user_input.get("action", "new")
         if action == "new":
             self._meter_edit_id = str(uuid.uuid4())
             self._meter_edit_data = {}
             return await self.async_step_setup_wizard()
+        if action in ("assignment_correct", "assignment_switch"):
+            self._meter_assignment_mode = action
+            self._meter_assignment_switches = {}
+            return await self.async_step_meter_assignment_select()
+        if action == "exchange":
+            return await self.async_step_meter_exchange()
+        if action == "historical_repair":
+            return await self.async_step_historical_repair()
+        if action == "logical_topology":
+            return await self.async_step_logical_topology()
+        if action == "topology_exchange":
+            return await self.async_step_topology_exchange()
+        if action == "source_switch":
+            return await self.async_step_source_switch()
+        if action == "journal_epoch_evidence":
+            return await self.async_step_meter_epoch_select()
+        if action == "exchange_correct":
+            from .reading_corrections import exchange_choices
+            if not exchange_choices(self.config_entry.options):
+                return await self.async_step_meters()
+            return await self.async_step_reading_correction_select()
+        if action in ("reading_add", "reading_list", "reading_correct", "reading_delete", "automatic_list", "automatic_correct", "automatic_delete"):
+            self._meter_reading_action = action
+            self._meter_reading_context = None
+            self._meter_reading_selection = None
+            self._meter_reading_target = None
+            self._meter_reading_day = None
+            self._meter_reading_end_day = None
+            self._meter_reading_hour = "all"
+            self._meter_reading_show_retired = False
+            return await self.async_step_meter_reading_select()
         if action not in ("edit", "delete"):
             return self.async_show_form(
                 step_id="meters",
                 data_schema=self._meter_select_schema(all_meters, include_action=True),
+                description_placeholders={"vm_meter_action_groups": json.dumps(self._meter_action_groups(), ensure_ascii=False)},
                 errors={"base": "invalid_meter_action"},
             )
         candidates = [
@@ -1610,11 +2191,696 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             return self.async_show_form(
                 step_id="meters",
                 data_schema=self._meter_select_schema(all_meters, include_action=True),
+                description_placeholders={"vm_meter_action_groups": json.dumps(self._meter_action_groups(), ensure_ascii=False)},
                 errors={"base": "no_active_meters"},
             )
         self._meter_management_action = action
         self._meter_management_candidates = candidates
         return await self.async_step_meter_select()
+
+    def _reading_candidates(self):
+        """Offer active and confirmed retired physical journals per direction."""
+        from .manual_source import retired_journal_meter, installation_identity
+        options = self.config_entry.options
+        candidates = {f"{m['id']}:{d}": (m,d) for m in options.get("meters", [])
+                      if _active_meter(m) for d in ("consumption","feed_in") if m.get(f"{d}_entity")}
+        known = {(str(m["id"]),d,installation_identity(m,d)) for m,d in candidates.values()}
+        for segment in options.get("physical_meter_periods", []):
+            meter = retired_journal_meter(segment)
+            if meter is None:
+                continue
+            direction = segment["direction"]
+            identity = (str(meter["id"]),direction,installation_identity(meter,direction))
+            if identity in known:
+                continue
+            known.add(identity)
+            candidates[f"{meter['id']}:{direction}:{segment['id']}"] = (meter,direction)
+        return candidates
+
+    def _meter_epoch_candidates(self):
+        """Resolve existing journals on the database executor, not the event loop."""
+        from .manual_source import read_journal
+        result = {}
+        for key, (meter, direction) in self._reading_candidates().items():
+            journal = read_journal(self.hass, meter, direction)
+            if journal is not None:
+                result[key] = (meter, direction, journal)
+        return result
+
+    async def async_step_meter_epoch_select(self, user_input=None):
+        """Select an existing, uniquely attributed physical measurement journal."""
+        try:
+            candidates = await async_database_job(self.hass, self._meter_epoch_candidates)
+        except (ValueError, KeyError, TypeError, OSError, SQLiteError):
+            return self.async_abort(reason='database_error')
+        if not candidates:
+            return self.async_abort(reason='journal_epoch_no_journals')
+        if user_input is not None and user_input.get('selected') in candidates:
+            key = user_input['selected']
+            meter, direction, journal = deepcopy(candidates[key])
+            self._meter_epoch_context = key
+            self._meter_epoch_selection = (meter, direction)
+            self._meter_epoch_journal = journal
+            return await self.async_step_meter_epoch_mode()
+        choices = []
+        for key, (meter, direction, _) in candidates.items():
+            name = meter.get('name') or self._labels('Unbenannter Zähler','Unnamed meter')
+            number = meter.get('meter_number') or ''
+            label = self._labels('Verbrauch','Consumption') if direction == 'consumption' else self._labels('Einspeisung','Feed-in')
+            retired = meter.get('_vm_retired_segment')
+            if retired:
+                number = retired['physical_meter_number'] or number
+                label += ' · ' + self._labels('Ausgetauscht','Replaced') + ' ' + retired['removed_at']
+            choices.append(dict(value=key, label=f'{name} · {number} · {label}'))
+        return self.async_show_form(step_id='meter_epoch_select', data_schema=vol.Schema({
+            vol.Required('selected', default=choices[0]['value']): _select(choices)}),
+            errors={'base':'journal_epoch_invalid'} if user_input is not None else {})
+
+    def _meter_epoch_details(self, proof):
+        """Present only verified energy; retain the reason and raw evidence."""
+        window = proof['window']
+        amount = self._labels('Widersprüchlich – keine freigegebene Energiemenge','Conflicting – no verified energy') if proof['conflict'] else self._settlement_format_reading(proof['energy_kwh']) + ' kWh'
+        rows = [f"{window['start_at']} – {window['end_at']} · {amount}",
+                f"{self._labels('Grund','Reason')}: {proof['reason']}",
+                f"{self._settlement_format_reading(window['opening'])} → {self._settlement_format_reading(window['closing'])} kWh"]
+        for event in window['events']:
+            kind = self._labels('Zählerreset','Register reset') if event['kind']=='reset' else self._labels('Zählerüberlauf','Register rollover')
+            text = f"{kind} · {event['start_at']} – {event['end_at']} · {self._settlement_format_reading(event['before'])} → {self._settlement_format_reading(event['after'])} kWh"
+            if event['kind']=='rollover':
+                text += f" · {self._labels('Registerumfang','Register modulus')}: {self._settlement_format_reading(event['modulus'])} kWh × {event['wraps']}"
+            rows.extend((text,event['reason']))
+        for row in window['observations']:
+            rows.append(f"{row['observed_at']} · {self._settlement_format_reading(row['value'])} kWh · {row['source']}")
+        return '\n'.join(escape(row) for row in rows)
+
+    async def async_step_meter_epoch_mode(self, user_input=None):
+        """Stage a new proof, revision or documented retraction without writing."""
+        from .measurement_history import validate_journal
+        journal = getattr(self,'_meter_epoch_journal',None)
+        if journal is None:
+            return await self.async_step_meter_epoch_select()
+        state = await self.hass.async_add_executor_job(validate_journal,journal)
+        proofs = {row['id']:row for row in state.get('register_epoch_evidence',[])}
+        errors = {}
+        if user_input is not None:
+            target = user_input.get('target')
+            mode = user_input.get('mode')
+            reason = str(user_input.get('reason') or '').strip()
+            if reason and ((target == '__vm_new__' and mode == 'save') or (target in proofs and mode in ('save','retract'))):
+                self._meter_epoch_previous = deepcopy(proofs.get(target))
+                self._meter_epoch_reason = reason
+                self._meter_epoch_command_id = str(uuid.uuid4())
+                self._meter_epoch_events = []
+                self._meter_epoch_observations = []
+                if mode == 'retract':
+                    try:
+                        await self._meter_epoch_prepare(None)
+                    except (ValueError, KeyError, TypeError, ArithmeticError):
+                        errors['base']='journal_epoch_invalid'
+                    else:
+                        return await self.async_step_meter_epoch_confirm()
+                else:
+                    return await self.async_step_meter_epoch_window()
+            errors['base']='journal_epoch_invalid'
+        choices=[dict(value='__vm_new__',label=self._labels('Neuer Nachweis','New evidence'))]
+        for row in proofs.values():
+            window=row['window']
+            status=self._labels('Widersprüchlich','Conflicting') if row['conflict'] else self._settlement_format_reading(row['energy_kwh'])+' kWh'
+            choices.append(dict(value=row['id'],label=f"{window['start_at']} – {window['end_at']} · {status}"))
+        details='\n\n'.join(self._meter_epoch_details(row) for row in proofs.values()) or self._labels('Noch keine Nachweise vorhanden.','No evidence yet.')
+        return self.async_show_form(step_id='meter_epoch_mode',data_schema=vol.Schema({
+            vol.Required('target',default='__vm_new__'):_select(choices),
+            vol.Required('mode',default='save'):_select([dict(value='save',label=self._labels('Erfassen oder vollständig ersetzen','Record or replace completely')),dict(value='retract',label=self._labels('Widerrufen','Retract'))]),
+            vol.Required('reason'):str}),description_placeholders={'details':details},errors=errors)
+
+    async def async_step_meter_epoch_window(self, user_input=None):
+        """Define actual observation endpoints, never an estimated live baseline."""
+        from .register_epochs import reading, stamp, require
+        from .journal_epoch_evidence import validate_meter_window
+        previous=getattr(self,'_meter_epoch_previous',None)
+        defaults=previous['window'] if previous else {}
+        errors={}
+        if user_input is not None:
+            try:
+                window=dict(start_at=stamp(user_input['start_at']).isoformat(),end_at=stamp(user_input['end_at']).isoformat(),
+                            opening=str(reading(user_input['opening'])),closing=str(reading(user_input['closing'])),events=[],observations=[])
+                require(stamp(self._meter_epoch_journal['installed_at']) <= stamp(window['start_at']) < stamp(window['end_at']) <= dt_util.now())
+                if previous:
+                    require(all(stamp(window[k])==stamp(defaults[k]) for k in ('start_at','end_at')))
+                meter,direction=self._meter_epoch_selection
+                validate_meter_window(self._meter_epoch_journal,window,meter,direction)
+                self._meter_epoch_window=window
+                return await self.async_step_meter_epoch_event()
+            except (ValueError,KeyError,TypeError,ArithmeticError):
+                errors['base']='journal_epoch_invalid'
+        fields={}
+        for key in ('start_at','end_at','opening','closing'):
+            default=defaults.get(key)
+            if key in ('opening','closing') and default is not None:
+                default=self._settlement_format_reading(default)
+            fields[vol.Required(key,default=default) if default is not None else vol.Required(key)]=str
+        return self.async_show_form(step_id='meter_epoch_window',data_schema=vol.Schema(fields),errors=errors)
+
+    async def _meter_epoch_prepare(self, window):
+        """Replay the complete candidate and hold the immutable confirmation draft."""
+        from .measurement_history import append_event, validate_journal
+        from .journal_epoch_evidence import ACTION, validate_meter_window
+        meter,direction=self._meter_epoch_selection
+        validate_meter_window(self._meter_epoch_journal,window,meter,direction)
+        now=dt_util.now()
+        previous=self._meter_epoch_previous
+        event=dict(id=self._meter_epoch_command_id,action=ACTION,recorded_at=now.isoformat(),
+                   reason=self._meter_epoch_reason,replaces=previous['id'] if previous else None,window=deepcopy(window))
+        planned=await self.hass.async_add_executor_job(partial(append_event,self._meter_epoch_journal,event,now=now))
+        state=await self.hass.async_add_executor_job(validate_journal,planned)
+        self._meter_epoch_preview=next((row for row in state.get('register_epoch_evidence',[]) if row['id']==event['id']),None)
+        self._meter_epoch_command=event
+        # Freeze the complete affected archive set before the confirmation.
+        # Documentary mode remains available even when archival attribution
+        # is ambiguous. A stale selection never silently falls back to it.
+        from .database import preview_coupled_journal_epoch
+        from .register_epochs import plan_archive
+        zone = str(getattr(self.hass.config, 'time_zone', None) or now.tzinfo)
+        self._meter_epoch_timezone = zone
+        self._meter_epoch_archive_commands = None
+        self._meter_epoch_archive_previews = []
+        try:
+            commands = await async_database_job(self.hass, partial(preview_coupled_journal_epoch, legacy_timezone=zone),
+                                                self.hass, self._meter_epoch_journal, event, now, meter)
+            previews = await self.hass.async_add_executor_job(lambda: [plan_archive(old, proof) for old, proof in commands])
+            self._meter_epoch_archive_commands = commands
+            self._meter_epoch_archive_previews = previews
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            # Keep the original confirmation draft; no archive was changed.
+            pass
+
+    async def async_step_meter_epoch_event(self,user_input=None):
+        """Collect one or more certified register transitions in the selected span."""
+        from .register_epochs import stamp, reading, require
+        from .journal_epoch_evidence import validate_meter_window
+        errors={}
+        if user_input is not None:
+            try:
+                first=stamp(user_input['start_at']); last=stamp(user_input.get('end_at') or user_input['start_at'])
+                kind=user_input['kind']; reason=str(user_input.get('evidence') or '').strip()
+                require(kind in ('reset','rollover') and bool(reason))
+                event=dict(kind=kind,start_at=first.isoformat(),end_at=last.isoformat(),before=str(reading(user_input['before'])),after=str(reading(user_input['after'])),reason=reason)
+                if kind=='rollover':
+                    count=str(user_input.get('wraps') or '').strip(); require(count.isdecimal())
+                    event.update(modulus=str(reading(user_input['modulus'])),wraps=int(count))
+                    require(event['wraps']>0 and reading(event['modulus'])>0 and max(reading(event['before']),reading(event['after']))<reading(event['modulus']))
+                    require((event['wraps']==1 and reading(event['after'])<reading(event['before'])) or first<last)
+                else:
+                    require(not user_input.get('wraps') and not user_input.get('modulus') and first==last and reading(event['after'])<reading(event['before']))
+                window=deepcopy(self._meter_epoch_window)
+                require(stamp(window['start_at'])<first<=last<stamp(window['end_at']))
+                events=[*self._meter_epoch_events,event]
+                require(all(last<stamp(old['start_at']) or stamp(old['end_at'])<first for old in self._meter_epoch_events))
+                window['events']=events
+                if user_input.get('add_another') is True:
+                    self._meter_epoch_events=events
+                    return await self.async_step_meter_epoch_event()
+                if user_input.get('add_observation') is True:
+                    self._meter_epoch_events=events
+                    return await self.async_step_meter_epoch_observation()
+                await self._meter_epoch_prepare(window)
+            except (ValueError,KeyError,TypeError,ArithmeticError):
+                errors['base']='journal_epoch_invalid'
+            else:
+                return await self.async_step_meter_epoch_confirm()
+        details='\n'.join(escape(f"{row['start_at']} · {row['before']} → {row['after']} kWh · {row['reason']}") for row in self._meter_epoch_events)
+        return self.async_show_form(step_id='meter_epoch_event',data_schema=vol.Schema({
+            vol.Required('kind',default='reset'):_select([dict(value='reset',label=self._labels('Zählerreset','Register reset')),dict(value='rollover',label=self._labels('Zählerüberlauf','Register rollover'))]),
+            vol.Required('start_at'):str,vol.Optional('end_at'):str,vol.Required('before'):str,vol.Required('after'):str,
+            vol.Optional('modulus'):str,vol.Optional('wraps'):str,vol.Required('evidence'):str,
+            vol.Required('add_another',default=False):bool,vol.Required('add_observation',default=False):bool}),description_placeholders={'details':details},errors=errors)
+
+    async def async_step_meter_epoch_observation(self,user_input=None):
+        """Retain additional original measurements in the proof, not the live counter."""
+        from .register_epochs import stamp, reading, require
+        errors={}
+        if user_input is not None:
+            try:
+                window=deepcopy(self._meter_epoch_window)
+                at=stamp(user_input['observed_at']);source=str(user_input.get('source') or '').strip()
+                require(stamp(window['start_at'])<=at<=stamp(window['end_at']) and bool(source))
+                row=dict(observed_at=at.isoformat(),value=str(reading(user_input['value'])),source=source)
+                observations=[*self._meter_epoch_observations,row]
+                window.update(events=deepcopy(self._meter_epoch_events),observations=observations)
+                if user_input.get('add_another') is True:
+                    # Reject contradictory input immediately rather than stage a
+                    # second value for the same actual instant.
+                    require(all(stamp(old['observed_at'])!=at or reading(old['value'])==reading(row['value']) for old in self._meter_epoch_observations))
+                    self._meter_epoch_observations=observations
+                    return await self.async_step_meter_epoch_observation()
+                await self._meter_epoch_prepare(window)
+            except (ValueError,KeyError,TypeError,ArithmeticError):
+                errors['base']='journal_epoch_invalid'
+            else:
+                return await self.async_step_meter_epoch_confirm()
+        details='\n'.join(escape(f"{row['observed_at']} · {row['value']} kWh · {row['source']}") for row in self._meter_epoch_observations)
+        return self.async_show_form(step_id='meter_epoch_observation',data_schema=vol.Schema({
+            vol.Required('observed_at'):str,vol.Required('value'):str,vol.Required('source'):str,
+            vol.Required('add_another',default=False):bool}),description_placeholders={'details':details},errors=errors)
+
+    async def async_step_meter_epoch_confirm(self,user_input=None):
+        """Compare the physical context and journal again before atomic persistence."""
+        from .database import record_journal_epoch_evidence, record_coupled_journal_epoch
+        errors={}
+        if user_input is not None:
+            if user_input.get('confirm') is not True:
+                errors['base']='reset_confirmation_required'
+            else:
+                try:
+                    pair=self._reading_candidates().get(self._meter_epoch_context)
+                    if pair != self._meter_epoch_selection:
+                        raise ValueError('Historical physical context changed')
+                    commands = self._meter_epoch_archive_commands
+                    apply_archives = user_input.get('apply_archives', bool(commands)) is True
+                    if apply_archives:
+                        if commands is None:
+                            raise ValueError('Coupled archive preview unavailable')
+                        _, replacements = await async_database_job(self.hass, partial(record_coupled_journal_epoch, confirmed=True,
+                                legacy_timezone=self._meter_epoch_timezone), self.hass, self._meter_epoch_journal,
+                                self._meter_epoch_command, dt_util.now(), pair[0], commands)
+                        self._meter_epoch_saved_archives = len(replacements)
+                    else:
+                        await async_database_job(self.hass,partial(record_journal_epoch_evidence,confirmed=True,meter_context=pair[0]),
+                                                 self.hass,self._meter_epoch_journal,self._meter_epoch_command,dt_util.now())
+                        self._meter_epoch_saved_archives = 0
+                except (ValueError,KeyError,TypeError,ArithmeticError):
+                    errors['base']='journal_epoch_invalid'
+                except (OSError,SQLiteError):
+                    errors['base']='database_error'
+                else:
+                    from .operational_epochs import EVIDENCE_CHANGED
+                    if hasattr(getattr(self.hass, "bus", None), "async_fire"):
+                        self.hass.bus.async_fire(EVIDENCE_CHANGED, {"meter_id": str(pair[0]["id"]), "direction": self._meter_epoch_journal["direction"]})
+                    return await self.async_step_meter_epoch_saved()
+        details=[]
+        if self._meter_epoch_previous:
+            details.extend((self._labels('Bisheriger Nachweis (bleibt erhalten):','Previous evidence (retained):'),self._meter_epoch_details(self._meter_epoch_previous)))
+        if self._meter_epoch_preview:
+            details.extend((self._labels('Neuer Nachweis:','New evidence:'),self._meter_epoch_details(self._meter_epoch_preview)))
+        else:
+            details.append(self._labels('Nachweis widerrufen; ursprüngliche Daten bleiben erhalten.','Retract evidence; original data is retained.'))
+        commands = self._meter_epoch_archive_commands
+        fields = {}
+        if commands is None:
+            details.append(self._labels('Gekoppelte Abrechnungskorrektur nicht eindeutig möglich. Du kannst den Nachweis separat speichern; die Archive bleiben unverändert.',
+                                       'Coupled settlement correction cannot be verified. You can save the evidence separately; archives remain unchanged.'))
+        elif commands:
+            details.append(self._labels('Betroffene Abrechnungen (Ersatzabrechnungen bei Bestätigung):', 'Affected settlements (replacements on confirmation):'))
+            for (old, proof), preview in zip(commands, self._meter_epoch_archive_previews, strict=True):
+                details.append(escape(f"{old['settlement_number']} · {old['period_start']} – {old['period_end']} · {proof['timezone']}"))
+                for direction in ('consumption','feed_in'):
+                    from decimal import Decimal
+                    before = [Decimal(str(line['energy_kwh'])) for line in old['result_snapshot']['lines'] if line['direction'] == direction]
+                    after = [Decimal(str(line['energy_kwh'])) for line in preview['result_snapshot']['lines'] if line['direction'] == direction]
+                    if before and after:
+                        label = self._labels('Verbrauch','Consumption') if direction == 'consumption' else self._labels('Einspeisung','Feed-in')
+                        details.append(f"{label}: {self._settlement_format_reading(str(sum(before)))} → {self._settlement_format_reading(str(sum(after)))} kWh")
+            fields[vol.Required('apply_archives',default=True)] = bool
+        else:
+            details.append(self._labels('Keine zu korrigierende Jahresabrechnung gefunden.','No annual settlement requires correction.'))
+        fields[vol.Required('confirm',default=False)] = bool
+        return self.async_show_form(step_id='meter_epoch_confirm',data_schema=vol.Schema(fields),description_placeholders={'details':'\n\n'.join(details)},errors=errors)
+
+    async def async_step_meter_epoch_saved(self,user_input=None):
+        if user_input is not None:
+            return await self.async_step_meters()
+        count = getattr(self, '_meter_epoch_saved_archives', 0)
+        details = self._labels(f'Ersatzabrechnungen erstellt: {count}', f'Replacement settlements created: {count}')
+        return self.async_show_form(step_id='meter_epoch_saved',data_schema=vol.Schema({}),description_placeholders={'details':details})
+
+    def _manual_reading_candidates(self, candidates):
+        """Executor: only journals containing effective manual observations."""
+        from .manual_source import read_journal
+        from .measurement_history import validate_journal
+        result = {}
+        for key, (meter, direction) in candidates.items():
+            journal = read_journal(self.hass, meter, direction)
+            if journal and any(row["source"] == "manual" for row in validate_journal(journal)["readings"]):
+                result[key] = (meter, direction)
+        return result
+
+    def _automatic_reading_action(self):
+        return getattr(self, "_meter_reading_action", "").startswith("automatic_")
+
+    def _reading_step(self, suffix):
+        return f"automatic_reading_{suffix}" if self._automatic_reading_action() else f"meter_reading_{suffix}"
+
+    def _reading_label(self, row):
+        stamp = datetime.fromisoformat(row["measured_at"]).astimezone(dt_util.now().tzinfo)
+        # Seconds are displayed; duplicate labels are disambiguated in the selector.
+        fmt=self._labels("%d.%m.%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S")
+        clock=stamp.strftime(fmt)
+        if stamp.replace(fold=0).utcoffset() != stamp.replace(fold=1).utcoffset():
+            clock += stamp.strftime(" %z")
+        amount=format(Decimal(str(row['value'])), ",f")
+        if self._labels(True, False):
+            amount=amount.translate(str.maketrans(".,", ",."))
+        return f"{clock} · {amount} kWh"
+
+    async def async_step_meter_reading_select(self, user_input=None):
+        """Select physical installation and direction, never a prepared replacement."""
+        from .manual_source import manual_direction
+        from .settlement import resolve_direction_contract
+        candidates = self._reading_candidates()
+        if self._automatic_reading_action():
+            from .acquisition_switch import has_automatic_history
+            candidates = {key: pair for key, pair in candidates.items() if has_automatic_history(*pair)}
+        elif getattr(self, "_meter_reading_action", "") != "reading_add":
+            try:
+                candidates = await async_database_job(self.hass, self._manual_reading_candidates, candidates)
+            except (ValueError, KeyError, TypeError, OSError, SQLiteError):
+                return self.async_abort(reason="database_error")
+        # A separate selector entry reveals historical installations; active
+        # installations are always first and the retired ones newest first.
+        retired = {k: v for k, v in candidates.items() if v[0].get("_vm_retired_segment")}
+        active = {k: v for k, v in candidates.items() if k not in retired}
+        show_retired = getattr(self, "_meter_reading_show_retired", False)
+        if user_input and user_input.get("selected") == "__vm_show_retired__" and retired:
+            self._meter_reading_show_retired = show_retired = True
+            user_input = None
+        if user_input and user_input.get("selected") == "__vm_hide_retired__":
+            self._meter_reading_show_retired = show_retired = False
+            user_input = None
+        candidates = dict(active)
+        if show_retired:
+            candidates.update(sorted(retired.items(), key=lambda item: datetime.fromisoformat(item[1][0]["_vm_retired_segment"]["removed_at"]), reverse=True))
+        if not candidates and not retired:
+            message = self._labels("Keine passenden Zähler vorhanden.", "No matching meters available.") if self._automatic_reading_action() or self._meter_reading_action == "reading_add" else self._labels("Keine manuell eingetragenen Zählerstände vorhanden.", "No manually entered meter readings.")
+            return self.async_show_form(step_id=self._reading_step("list"), data_schema=vol.Schema({}), description_placeholders={"readings": message})
+        contracts = {str(c["id"]): c for c in self.config_entry.options.get("contracts", []) if c.get("id")}
+        choices = []
+        for key,(m,d) in candidates.items():
+            contract = resolve_direction_contract(m, contracts, d)
+            label = f"{m.get('name') or self._labels('Unbekannter Zähler','Unknown meter')} · {self._labels('Verbrauch','Consumption') if d=='consumption' else self._labels('Einspeisung','Feed-in')}"
+            if contract.get("name"):
+                label += f" · {contract['name']}"
+            retired = m.get("_vm_retired_segment")
+            if retired:
+                end = datetime.fromisoformat(retired["removed_at"]).astimezone(dt_util.now().tzinfo)
+                label += f" · {self._labels('Ausgetauschter Zähler','Replaced meter')} {retired['physical_meter_number']} · {end.strftime(self._labels('%d.%m.%Y %H:%M','%Y-%m-%d %H:%M'))}"
+            choices.append({"value":key,"label":label})
+        if user_input and user_input.get("selected") in candidates:
+            from copy import deepcopy
+            self._meter_reading_context = user_input["selected"]
+            self._meter_reading_selection = deepcopy(candidates[self._meter_reading_context])
+            self._meter_reading_target = None
+            self._meter_reading_evidence = []
+            self._meter_reading_list_snapshot = None
+            self._meter_reading_page_ids = None
+            self._meter_reading_page = 0
+            if self._automatic_reading_action():
+                return await self.async_step_automatic_reading_date()
+            return await self.async_step_meter_reading_value()
+        if retired:
+            choices.append({"value": "__vm_hide_retired__" if show_retired else "__vm_show_retired__", "label": self._labels("Ausgetauschte Stromzähler ausblenden", "Hide replaced electricity meters") if show_retired else self._labels("Ausgetauschte Stromzähler anzeigen", "Show replaced electricity meters")})
+        return self.async_show_form(step_id=self._reading_step("select"), data_schema=vol.Schema({vol.Required("selected",default=choices[0]["value"]):_select(choices)}))
+
+    async def async_step_automatic_reading_select(self, user_input=None):
+        return await self.async_step_meter_reading_select(user_input)
+
+    async def async_step_automatic_reading_date(self,user_input=None):
+        """Select inclusive local dates; keep the exact evidence timestamps."""
+        now=dt_util.now()
+        pair=self._reading_candidates().get(getattr(self,"_meter_reading_context",None))
+        if pair is None or pair != self._meter_reading_selection:
+            return await self.async_step_meter_reading_select()
+        meter,direction=pair
+        retired=meter.get("_vm_retired_segment")
+        last_day=min(now.date(),datetime.fromisoformat(retired["removed_at"]).astimezone(now.tzinfo).date()) if retired else now.date()
+        from .settlement import resolve_direction_contract, settlement_periods
+        from .automatic_readings import installation_start
+        contracts={str(c["id"]):c for k in ("retired_contracts","contracts") for c in self.config_entry.options.get(k,[]) if c.get("id")}
+        contract=resolve_direction_contract(meter,contracts,direction)
+        try:
+            period=settlement_periods(contract,last_day).get("interim")
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+            period=None
+        installed=installation_start(meter,direction,now)
+        first_day=period[0] if period else (installed.astimezone(now.tzinfo).date() if installed else last_day)
+        first_day=min(first_day,last_day)
+        day=getattr(self,"_meter_reading_day",None) or first_day.isoformat()
+        end_day=getattr(self,"_meter_reading_end_day",None) or last_day.isoformat()
+        errors={}
+        if user_input is not None:
+            try:
+                # Accept old in-flight steps without exposing the old hour selector.
+                day=date.fromisoformat(str(user_input.get("from_date",user_input.get("day"))))
+                end_day=date.fromisoformat(str(user_input.get("to_date",user_input.get("day"))))
+                if not day<=end_day<=last_day:
+                    raise ValueError("Invalid measurement interval")
+                self._meter_reading_day=day.isoformat()
+                self._meter_reading_end_day=end_day.isoformat()
+                self._meter_reading_hour="all"
+                self._meter_reading_target=None
+                self._meter_reading_evidence=[]
+                self._meter_reading_list_snapshot=None
+                self._meter_reading_page_ids=None
+                self._meter_reading_page=0
+                context=await self._reading_context_data()
+                if context is None:
+                    return await self.async_step_meter_reading_select()
+                return await self._meter_reading_value_impl(context=context)
+            except (ValueError,TypeError,KeyError,OSError,SQLiteError):
+                errors["base"]="automatic_reading_date_invalid"
+        return self.async_show_form(step_id="automatic_reading_date",data_schema=vol.Schema({
+            vol.Required("from_date",default=str(day)):selector.DateSelector(selector.DateSelectorConfig()),
+            vol.Required("to_date",default=str(end_day)):selector.DateSelector(selector.DateSelectorConfig())}),errors=errors)
+
+    async def _reading_context_data(self):
+        from .manual_source import read_journal
+        from .measurement_history import validate_journal
+        from .automatic_readings import automatic_rows, recorder_samples, daily_reading_overview
+        current = self._reading_candidates().get(getattr(self,"_meter_reading_context",None))
+        if not current or current != getattr(self,"_meter_reading_selection",None):
+            return None
+        meter,direction=current
+        # A read-only daily list is a session snapshot. Reopening the date
+        # selection invalidates it. Edit/delete paths never use this cache.
+        cache_key = (getattr(self, "_meter_reading_context", None),
+                     getattr(self, "_meter_reading_day", None),
+                     getattr(self, "_meter_reading_end_day", None))
+        cached = getattr(self, "_meter_reading_list_snapshot", None)
+        if self._meter_reading_action == "automatic_list" and cached and cached[0] == cache_key:
+            return meter, direction, None, cached[1], []
+        journal=await async_database_job(self.hass,read_journal,self.hass,meter,direction)
+        raw=[]
+        if self._automatic_reading_action():
+            from .acquisition_switch import has_automatic_history
+            if not has_automatic_history(meter, direction):
+                return None
+            now=dt_util.now()
+            day=date.fromisoformat(self._meter_reading_day)
+            hour=self._meter_reading_hour
+            end_day=date.fromisoformat(getattr(self,"_meter_reading_end_day",None) or self._meter_reading_day)
+            from .database import runtime_store_get
+            _, daily = await async_database_job(self.hass, runtime_store_get, self.hass, f"verbrauchsmonitor_daily_{meter['id']}_{direction}")
+            retained = [daily[k] for k in ("last_valid_sample", "prior_valid_sample") if isinstance(daily.get(k), dict)] if isinstance(daily, dict) else []
+            if self._meter_reading_action == "automatic_list":
+                rows = await daily_reading_overview(self.hass,meter,direction,journal,day,end_day,now,retained)
+                self._meter_reading_list_snapshot = (cache_key, rows)
+                self._meter_reading_evidence = []
+                return meter,direction,None,rows,[]
+            raw=await recorder_samples(self.hass,meter,direction,day,now) if day==end_day else await recorder_samples(self.hass,meter,direction,day,now,end_day=end_day)
+            raw = [*getattr(self, "_meter_reading_evidence", []), *raw, *retained]
+            # Deduplicate exact raw observations; a durable journal/tombstone still wins.
+            raw = list({json.dumps(x, sort_keys=True, ensure_ascii=False, default=str): x for x in raw if isinstance(x, dict)}.values())
+            rows=await async_database_job(self.hass,partial(automatic_rows, include_live=False),self.hass,meter,direction,journal,now,raw)
+            def selected(row):
+                stamp=datetime.fromisoformat(row["measured_at"]).astimezone(now.tzinfo)
+                return day<=stamp.date()<=end_day and (hour=="all" or stamp.hour==int(hour))
+            rows=[row for row in rows if selected(row)]
+            self._meter_reading_evidence=deepcopy(raw)
+        else:
+            rows=[r for r in validate_journal(journal)["readings"] if r["source"]=="manual"] if journal else []
+        return meter,direction,journal,rows,raw
+
+    async def async_step_meter_reading_value(self, user_input=None):
+        return await self._meter_reading_value_impl(user_input)
+
+    async def _meter_reading_value_impl(self, user_input=None, *, context=None):
+        """Capture manual observations or select a source-specific edit target."""
+        from .manual_source import journal_for_entry, observed_form_time, validate_observation_anchor
+        from .database import append_measurement_event
+        action=self._meter_reading_action
+        now=dt_util.now()
+        errors={}
+        try:
+            if context is None:
+                context=await self._reading_context_data()
+        except (ValueError,TypeError,OSError,SQLiteError) as err:
+            _LOGGER.warning("VerbrauchsMonitor: Zählerstandshistorie nicht lesbar: %s",err)
+            return self.async_abort(reason="database_error")
+        if context is None:
+            return await self.async_step_meter_reading_select()
+        meter,direction,journal,rows,raw=context
+        # Pagination is presentation only. Keep the initial stable observation
+        # identities and never discard history or authorize a stale selection.
+        if action != "reading_add":
+            page_size = 200
+            by_id = {r["id"]: r for r in rows}
+            if getattr(self, "_meter_reading_page_ids", None) is None:
+                self._meter_reading_page_ids = [r["id"] for r in reversed(rows)]
+                self._meter_reading_page = 0
+            ids = self._meter_reading_page_ids
+            pages = max(1, (len(ids) + page_size - 1) // page_size)
+            page = min(getattr(self, "_meter_reading_page", 0), pages - 1)
+            requested = (user_input or {}).get("page_action" if action.endswith("_list") else "target_id")
+            if requested in ("__vm_previous_page__", "__vm_next_page__"):
+                page = max(0, min(pages-1, page + (1 if requested == "__vm_next_page__" else -1)))
+                user_input = None
+            self._meter_reading_page = page
+            visible = [by_id[ident] for ident in ids[page*page_size:(page+1)*page_size] if ident in by_id]
+            choices = [{"value":r["id"], "label":self._reading_label(r)} for r in visible]
+            # Include stable IDs in selection, while disambiguating identical
+            # display labels on the page without exposing technical IDs.
+            from collections import Counter
+            counts=Counter(c["label"] for c in choices)
+            seen=Counter()
+            for choice in choices:
+                label=choice["label"]
+                if counts[label]>1:
+                    seen[label]+=1
+                    choice["label"]=f"{label} ({seen[label]}/{counts[label]})"
+            moves = []
+            if page > 0:
+                moves.append({"value":"__vm_previous_page__", "label":self._labels("Vorherige Seite", "Previous page")})
+            if page+1 < pages:
+                moves.append({"value":"__vm_next_page__", "label":self._labels("Nächste Seite", "Next page")})
+            page_label = self._labels(f"Seite {page+1} von {pages} · {len(ids)} Messwerte", f"Page {page+1} of {pages} · {len(ids)} readings") 
+            if action.endswith("_list") or (not choices and not moves):
+                if user_input is not None:
+                    return await self.async_step_meters()
+                empty=self._labels("Keine automatisch erfassten Zählerstände im verfügbaren Verlauf.","No automatically recorded meter readings in the available history.") if self._automatic_reading_action() else self._labels("Keine manuell eingetragenen Zählerstände.","No manually entered meter readings.")
+                displayed="\n\n".join(c["label"] for c in choices) or empty
+                fields = {vol.Required("page_action", default="__vm_done__"): _select([{"value":"__vm_done__","label":self._labels("Anzeige beenden","Close list")}, *moves])} if moves else {}
+                return self.async_show_form(step_id=self._reading_step("list"),data_schema=vol.Schema(fields),description_placeholders={"readings":(page_label+"\n\n" if page_label else "")+displayed})
+            if user_input is not None:
+                target=next((r for r in visible if r["id"]==user_input.get("target_id")),None)
+                if target is not None:
+                    from copy import deepcopy
+                    self._meter_reading_target=deepcopy(target)
+                    return await self.async_step_meter_reading_change()
+                errors["base"]="automatic_reading_unavailable" if self._automatic_reading_action() else "manual_reading_invalid"
+            return self.async_show_form(step_id=self._reading_step("target"),data_schema=vol.Schema({vol.Required("target_id",default="__vm_no_selection__"):_select([{"value":"__vm_no_selection__","label":self._labels("Zählerstand auswählen","Select reading")},*moves,*choices])}),errors=errors,description_placeholders={"page":page_label})
+        default_stamp = meter.get("_vm_retired_segment", {}).get("removed_at") or now.isoformat(timespec="seconds")
+        default_local=datetime.fromisoformat(default_stamp).astimezone(now.tzinfo)
+        historical=default_local.date()!=now.date()
+        fields={
+            vol.Required("reading_date",default=default_local.date().isoformat()):selector.DateSelector(selector.DateSelectorConfig()),
+            vol.Optional("specify_time",default=historical):bool,
+            vol.Optional("reading_time",default=default_local.strftime("%H:%M:%S")):selector.TimeSelector(selector.TimeSelectorConfig()),
+            vol.Required("reading"):str,
+        }
+        if user_input is not None:
+            try:
+                stamp=observed_form_time(user_input,now)
+                value=_parse_localized_meter_reading(user_input["reading"])
+                validate_observation_anchor(meter,direction,stamp,value,now)
+                journal=await async_database_job(self.hass,journal_for_entry,self.hass,meter,direction,stamp)
+                event=dict(id=str(uuid.uuid4()),recorded_at=now.isoformat(),action="observe",measured_at=stamp.isoformat(),value=str(value),source="manual")
+                if self._reading_candidates().get(self._meter_reading_context) != self._meter_reading_selection:
+                    return await self.async_step_meter_reading_select()
+                await async_database_job(self.hass,append_measurement_event,self.hass,journal,event,now)
+                if not meter.get("_vm_retired_segment"):
+                    self.hass.bus.async_fire("verbrauchsmonitor_manual_reading_changed",{"meter_id":str(meter["id"]),"direction":direction})
+                else:
+                    self.hass.bus.async_fire("verbrauchsmonitor_settlement_evidence_changed", {"meter_id":str(meter["id"]), "direction":direction})
+                return await self.async_step_meter_reading_saved()
+            except (InvalidOperation,ValueError,KeyError,TypeError,OSError,SQLiteError) as err:
+                _LOGGER.warning("VerbrauchsMonitor: Zählerstand nicht gespeichert: %s",err)
+                errors["base"]="manual_reading_invalid"
+        return self.async_show_form(step_id="meter_reading_value",data_schema=vol.Schema(fields),errors=errors)
+
+    async def async_step_meter_reading_target(self,user_input=None):
+        return await self.async_step_meter_reading_value(user_input)
+
+    async def async_step_automatic_reading_target(self,user_input=None):
+        return await self.async_step_meter_reading_value(user_input)
+
+    async def async_step_meter_reading_change(self,user_input=None):
+        """Confirm one immutable observation; reject stale and cross-source targets."""
+        from .manual_source import parse_observed_at, validate_observation_anchor
+        from .database import append_measurement_event
+        from .automatic_readings import mutate_automatic, AutomaticReadingProtected
+        target=getattr(self,"_meter_reading_target",None)
+        errors={}
+        action=self._meter_reading_action
+        deleting=action.endswith("_delete")
+        now=dt_util.now()
+        try:
+            context=await self._reading_context_data()
+            if context is None:
+                return await self.async_step_meter_reading_select()
+            meter,direction,journal,rows,raw=context
+            if target not in rows:
+                self._meter_reading_target=None
+                return await self._meter_reading_value_impl({"target_id": "__vm_no_selection__"}, context=context)
+            if user_input is not None:
+                event=dict(id=str(uuid.uuid4()),recorded_at=now.isoformat(),action="delete" if deleting else "correct",target_id=target["id"])
+                if deleting:
+                    if user_input.get("confirm") is not True:
+                        raise ValueError("Deletion confirmation required")
+                    event["confirmed"]=True
+                else:
+                    event["value"]=str(_parse_localized_meter_reading(user_input["reading"]))
+                    validate_observation_anchor(meter,direction,parse_observed_at(target["measured_at"],now),event["value"],now)
+                if self._reading_candidates().get(self._meter_reading_context) != self._meter_reading_selection:
+                    return await self.async_step_meter_reading_select()
+                from .manual_source import installation_identity
+                stamp = parse_observed_at(target['measured_at'], now)
+                from .journal_rebinding import resolve_identity
+                if any(c.get('topology_exchange') and c.get(f'{direction}_reading') is not None and datetime.fromisoformat(c['timestamp'])==stamp for c in meter.get('meter_changes', [])) or any(e.get('direction')==direction and resolve_identity(meter,direction,e.get('installation_id'))==installation_identity(meter,direction) and datetime.fromisoformat(e['at'])==stamp for e in meter.get('source_transition_events', [])) or (meter.get('_vm_retired_segment') and datetime.fromisoformat(meter['_vm_retired_segment']['removed_at'])==stamp):
+                    raise ValueError('Protected confirmed register boundary')
+                if self._automatic_reading_action():
+                    await async_database_job(self.hass,mutate_automatic,self.hass,meter,direction,target,event,now,raw)
+                    self.hass.bus.async_fire("verbrauchsmonitor_automatic_reading_changed",{"meter_id":str(meter["id"]),"direction":direction})
+                else:
+                    await async_database_job(self.hass,partial(append_measurement_event,self.hass,journal,event,now,expected_target=target))
+                    if not meter.get("_vm_retired_segment"):
+                        self.hass.bus.async_fire("verbrauchsmonitor_manual_reading_changed",{"meter_id":str(meter["id"]),"direction":direction})
+                    else:
+                        self.hass.bus.async_fire("verbrauchsmonitor_settlement_evidence_changed", {"meter_id":str(meter["id"]), "direction":direction})
+                return await self.async_step_meter_reading_saved()
+        except AutomaticReadingProtected:
+            errors["base"]="automatic_reading_protected"
+        except (InvalidOperation,ValueError,KeyError,TypeError,OSError,SQLiteError) as err:
+            _LOGGER.warning("VerbrauchsMonitor: Zählerstand nicht gespeichert: %s",err)
+            errors["base"]="automatic_reading_invalid" if self._automatic_reading_action() else "manual_reading_invalid"
+        if not target:
+            return await self.async_step_meter_reading_value()
+        fields={vol.Required("confirm",default=False):bool} if deleting else {vol.Required("reading",default=self._correction_kwh(target["value"])):str}
+        return self.async_show_form(step_id=self._reading_step("delete" if deleting else "correct"),data_schema=vol.Schema(fields),errors=errors,description_placeholders={"reading":self._reading_label(target)})
+
+    async def async_step_meter_reading_correct(self,user_input=None):
+        return await self.async_step_meter_reading_change(user_input)
+
+    async def async_step_meter_reading_delete(self,user_input=None):
+        return await self.async_step_meter_reading_change(user_input)
+
+    async def async_step_automatic_reading_correct(self,user_input=None):
+        return await self.async_step_meter_reading_change(user_input)
+
+    async def async_step_automatic_reading_delete(self,user_input=None):
+        return await self.async_step_meter_reading_change(user_input)
+
+    async def async_step_meter_reading_list(self,user_input=None):
+        return await self.async_step_meter_reading_value(user_input)
+
+    async def async_step_automatic_reading_list(self,user_input=None):
+        return await self.async_step_meter_reading_list(user_input)
+
+    async def async_step_meter_reading_saved(self,user_input=None):
+        if user_input is not None:
+            return await self.async_step_init()
+        return self.async_show_form(step_id=self._reading_step("saved"),data_schema=vol.Schema({}))
+
+    async def async_step_automatic_reading_saved(self,user_input=None):
+        return await self.async_step_meter_reading_saved(user_input)
 
     async def async_step_meter_select(self, user_input=None):
         """Edit installed meters only; prepared candidates may still be deleted."""
@@ -1636,7 +2902,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         self._meter_management_candidates = []
         if action == "delete":
             self._meter_delete_id = selected
-            self._meter_delete_data = dict(old)
+            self._meter_delete_data = dict(current)
+            self._meter_delete_requires_retirement = False
             return await self.async_step_meter_delete_confirm()
         self._meter_management_action = None
         self._meter_edit_id = selected
@@ -1645,14 +2912,27 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
 
     async def async_step_meter_delete_confirm(self, user_input=None):
         """Require confirmation before removing an active or prepared meter configuration."""
+        selected = str(getattr(self, "_meter_delete_id", ""))
+        meters = [dict(m) for m in self.config_entry.options.get("meters", [])]
+        current = next((m for m in meters if str(m.get("id")) == selected), None)
+        if current is None or not _manageable_meter(current):
+            return self.async_abort(reason="meter_not_found")
+        # Reuse the established retirement form for a booked legacy meter.
+        # Recheck at confirmation so new payments cannot become orphaned.
+        if _active_meter(current) and not current.get("dated_contract_assignments") and self.config_entry.options.get("contracts") and any(current.get(f"{d}_entity") for d in ("consumption", "feed_in")):
+            from .database import load_data
+            try:
+                ledger = await async_database_job(self.hass, load_data, self.hass)
+            except (ValueError, OSError, SQLiteError):
+                return self.async_abort(reason="database_error")
+            self._meter_delete_requires_retirement = any(str(row.get("meter_id")) == selected
+                for key in ("bookings", "monthly_advances", "advance_rates", "physical_meter_periods")
+                for row in ledger.get(key, []))
         if user_input is not None:
             if user_input.get("confirm") is not True:
                 return self._meter_delete_confirmation({"base": "reset_confirmation_required"})
-            selected = str(getattr(self, "_meter_delete_id", ""))
-            meters = [dict(m) for m in self.config_entry.options.get("meters", [])]
-            current = next((m for m in meters if str(m.get("id")) == selected), None)
-            if current is None or not _manageable_meter(current):
-                return self.async_abort(reason="meter_not_found")
+            if current.get("dated_contract_assignments") or getattr(self, "_meter_delete_requires_retirement", False):
+                return await self._retire_dated_meter(current, user_input)
             updated = [m for m in meters if str(m.get("id")) != selected]
             # Commit the validated deletion without ending the options flow.
             # The entry update listener reloads the integration, not this dialog.
@@ -1666,12 +2946,71 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
 
     def _meter_delete_confirmation(self, errors=None):
         item = getattr(self, "_meter_delete_data", {})
+        fields = {vol.Required("confirm", default=False): bool}
+        if item.get("dated_contract_assignments") or getattr(self, "_meter_delete_requires_retirement", False):
+            fields[vol.Required("assignment_retirement_date", default=dt_util.now().date().isoformat())] = selector.DateSelector()
+            for direction in ("consumption", "feed_in"):
+                if item.get(f"{direction}_entity"):
+                    fields[vol.Required(f"assignment_{direction}_reading")] = selector.TextSelector(selector.TextSelectorConfig())
         return self.async_show_form(
             step_id="meter_delete_confirm",
             errors=errors,
-            data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+            data_schema=vol.Schema(fields),
             description_placeholders={"meter": f"{item.get('name', '')} – {item.get('meter_number', '')}", "meter_status": self._labels("aktive", "active") if _active_meter(item) else self._labels("für den Austausch vorbereitete", "prepared replacement")},
         )
+
+    async def _retire_dated_meter(self, current, user_input):
+        """Archive an installed meter without destroying assignment evidence."""
+        from copy import deepcopy
+        from .assignment_history import retire_meter
+        from .measurement_validation import parse_reading
+        from .meter_readings import current_reading
+        from .backup_gate import gate_for, finish_operation
+        from .exchange_recovery import exchange_lock, snapshot_entries
+        from .database import prepare_exchange_intent, finish_exchange_intent, discard_unapplied_exchange_intent
+        before = deepcopy(dict(self.config_entry.options))
+        if next((m for m in before.get("meters", []) if m.get("id") == current.get("id")), None) != current:
+            return self.async_abort(reason="exchange_preview_stale")
+        now = dt_util.now()
+        try:
+            readings = {}
+            for direction in ("consumption", "feed_in"):
+                if not current.get(f"{direction}_entity"):
+                    continue
+                raw = str(user_input.get(f"assignment_{direction}_reading", "")).strip().replace(" ", "").replace("\u00a0", "")
+                if "," in raw:
+                    raw = raw.replace(".", "").replace(",", ".")
+                reading = parse_reading(raw)
+                observed = current_reading(self.hass.states.get(current[f"{direction}_entity"]))
+                if reading is None or (observed is not None and reading > observed):
+                    raise ValueError("Invalid retirement reading")
+                readings[direction] = reading
+            archived = retire_meter(current, user_input.get("assignment_retirement_date"), readings,
+                                    {str(c["id"]): c for c in before.get("contracts", [])}, today=now.date())
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            return self._meter_delete_confirmation({"base": "assignment_invalid_boundary"})
+        ident = str(uuid.uuid4())
+        archived["assignment_events"] = [*current.get("assignment_events", []),
+            {"id": ident, "at": now.isoformat(), "retired_at": archived["assignment_retired_at"]}]
+        after = {**before, "meters": [archived if m.get("id") == current["id"] else m for m in before["meters"]],
+                 "physical_meter_periods": deepcopy(before.get("physical_meter_periods", []))}
+        try:
+            async with exchange_lock(self.hass, self.config_entry.entry_id), gate_for(self.hass).operation():
+                if dict(self.config_entry.options) != before:
+                    return self.async_abort(reason="exchange_preview_stale")
+                await finish_operation(self.hass.async_add_executor_job(prepare_exchange_intent, self.hass, self.config_entry.entry_id, ident, before, after, "assignment_retire"))
+                if dict(self.config_entry.options) != before:
+                    await finish_operation(self.hass.async_add_executor_job(discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, ident))
+                    return self.async_abort(reason="exchange_preview_stale")
+                self.hass.config_entries.async_update_entry(self.config_entry, options=after)
+                await finish_operation(self.hass.async_add_executor_job(finish_exchange_intent, self.hass, self.config_entry.entry_id, ident, snapshot_entries(self.hass)))
+        except Exception:
+            _LOGGER.exception("VerbrauchsMonitor: meter retirement commit not verified")
+            return self.async_abort(reason="exchange_commit_failed")
+        self._meter_delete_id = None
+        self._meter_delete_data = {}
+        self._meter_management_action = None
+        return await self.async_step_meter_delete_success()
 
     async def async_step_meter_delete_success(self, user_input=None):
         """Acknowledge a committed deletion and return to the main menu."""
@@ -1681,12 +3020,12 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
 
     async def async_step_meter_exchange_menu(self, user_input=None):
         """Separate a new physical exchange from correction of an existing one."""
-        return self.async_show_menu(step_id="meter_exchange_menu", menu_options=["meter_exchange", "reading_correction_select"])
+        return await self.async_step_meters()
 
     async def async_step_reading_correction_empty(self, user_input=None):
         """No unambiguous completed exchange is available for correction."""
         if user_input is not None:
-            return await self.async_step_meter_exchange_menu()
+            return await self.async_step_meters()
         return self.async_show_form(step_id="reading_correction_empty", data_schema=vol.Schema({}))
 
     async def async_step_reading_correction_select(self, user_input=None):
@@ -1696,13 +3035,13 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         options = self.config_entry.options
         choices = exchange_choices(options)
         if not choices:
-            return await self.async_step_reading_correction_empty()
+            return await self.async_step_meters()
         rows = {f"{r['meter_id']}|{r['exchange_id']}": r for r in choices}
         labels = [{"value": key, "label": f"{r['name']} – {self._correction_date(r['timestamp'])} – {r['old_number']} → {r['new_number']}"}
                   for key, r in rows.items()]
         if user_input is not None and user_input.get("exchange") in rows:
             self._exchange_correction_target = rows[user_input["exchange"]]
-            self._exchange_correction_return = "meter_exchange_menu"
+            self._exchange_correction_return = "meters"
             self._exchange_correction_before = deepcopy(dict(options))
             self._exchange_correction_id = str(uuid.uuid4())
             self._exchange_correction_draft = {}
@@ -1786,7 +3125,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 after, audit = corrected_options(before, mid, eid, values, user_input.get("reason", ""), now.isoformat(), self._exchange_correction_id, current_readings=observed)
                 await async_database_job(self.hass, validate_runtime_correction, self.hass, after, mid, now)
                 ledger = await async_database_job(self.hass, load_data, self.hass)
-                preview = self._correction_preview(before, after, target, definitions, audit, observed, ledger, now.date())
+                preview = self._correction_preview(before, after, target, definitions, audit, observed, ledger, now)
                 if before != dict(self.config_entry.options):
                     return self.async_abort(reason="exchange_preview_stale")
             except (ValueError, TypeError, KeyError, ArithmeticError, InvalidOperation):
@@ -1876,7 +3215,10 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 if self._correction_ledger_key(ledger, mid) != self._exchange_correction_ledger:
                     return self.async_abort(reason="exchange_preview_stale")
                 intent_written = True  # even a failed return may have committed the journal
-                await async_database_job(self.hass, prepare_exchange_intent, self.hass, self.config_entry.entry_id, correction_id, before, after)
+                assignment_mode = "topology_correction" if any(
+                    m.get("dated_contract_assignments") != next((r.get("dated_contract_assignments") for r in before.get("meters", []) if r.get("id") == m.get("id")), None)
+                    for m in after.get("meters", [])) else None
+                await async_database_job(self.hass, prepare_exchange_intent, self.hass, self.config_entry.entry_id, correction_id, before, after, assignment_mode)
                 if before != dict(self.config_entry.options):
                     await async_database_job(self.hass, discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, correction_id)
                     return self.async_abort(reason="exchange_preview_stale")
@@ -1901,20 +3243,693 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if user_input is not None:
             if getattr(self, "_exchange_correction_return", None) == "meters":
                 return await self.async_step_meters()
-            return await self.async_step_meter_exchange_menu()
+            return await self.async_step_meters()
         return self.async_show_form(step_id="reading_correction_success", data_schema=vol.Schema({}))
+
+    async def _commit_register_change(self, before, after, ident, assignment_mode=None):
+        """Use the existing recoverable options intent and hold backup admission."""
+        from .exchange_recovery import exchange_lock, snapshot_entries
+        from .backup_gate import gate_for, finish_operation
+        from .database import prepare_exchange_intent, finish_exchange_intent, discard_unapplied_exchange_intent
+        async with exchange_lock(self.hass, self.config_entry.entry_id), gate_for(self.hass).operation():
+            if before != dict(self.config_entry.options):
+                raise ValueError("Stale configuration")
+            await finish_operation(self.hass.async_add_executor_job(prepare_exchange_intent, self.hass, self.config_entry.entry_id, ident, before, after, assignment_mode))
+            if before != dict(self.config_entry.options):
+                await finish_operation(self.hass.async_add_executor_job(discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, ident))
+                raise ValueError("Stale configuration")
+            self.hass.config_entries.async_update_entry(self.config_entry, options=after)
+            await finish_operation(self.hass.async_add_executor_job(finish_exchange_intent, self.hass, self.config_entry.entry_id, ident, snapshot_entries(self.hass)))
+
+    async def async_step_historical_repair(self, user_input=None):
+        """Select a conflicting dated assignment or retired register grouping."""
+        from .historical_repair import assignment_candidates, register_candidates
+        from .register_collision import conflicts
+        from .database import register_collision_sources
+        before = deepcopy(dict(self.config_entry.options))
+        try:
+            raw, ledger, runtime = await async_database_job(self.hass, register_collision_sources, self.hass)
+        except (OSError, SQLiteError, ValueError):
+            return self.async_abort(reason='exchange_commit_failed')
+        meters = {str(m['id']): m for m in before.get('meters', []) if m.get('id')}
+        choices = {}
+        for mid, direction in assignment_candidates(before):
+            label = self._labels('Vertragszuordnung', 'Contract assignment')
+            d = self._labels('Verbrauch','Consumption') if direction == 'consumption' else self._labels('Einspeisung','Feed-in')
+            choices[f'a:{mid}:{direction}'] = (dict(kind='assignment', meter_id=mid, direction=direction), f"{label} · {meters[mid].get('name') or self._labels('Unbenannter Zähler','Unnamed meter')} · {d}")
+        for mid in register_candidates(before):
+            if mid in meters:
+                label = self._labels('Physische Registerzuordnung', 'Physical register grouping')
+                choices[f'r:{mid}'] = (dict(kind='register', meter_id=mid), f"{label} · {meters[mid].get('name') or self._labels('Unbenannter Zähler','Unnamed meter')}")
+        from .journal_rebinding import candidates as journal_candidates
+        for mid, direction in journal_candidates(before, runtime):
+            label = self._labels("Aktives Messjournal zuordnen", "Assign active measurement journal")
+            d = self._labels("Verbrauch", "Consumption") if direction == "consumption" else self._labels("Einspeisung", "Feed-in")
+            choices[f"j:{mid}:{direction}"] = (dict(kind="journal_rebind", meter_id=mid, direction=direction), f"{label} · {meters[mid].get('name') or self._labels('Unbenannter Zähler','Unnamed meter')} · {d}")
+        collision_groups = sorted(conflicts(before, raw))
+        if len(collision_groups) > 1:
+            label = self._labels("Alle doppelten Registerzuordnungen gemeinsam prüfen", "Review all duplicate register assignments together")
+            choices["collision:all"] = (dict(kind="collision", segment_ids=collision_groups), f"{label} · {len(collision_groups)}")
+        for index, ident in enumerate(collision_groups, 1):
+            label = self._labels('Doppelte Registerzuordnung', 'Duplicate register assignment')
+            evidence = [r for r in [*before.get('physical_meter_periods', []), *(item['payload'] for item in raw)] if str(r.get('id')) == ident]
+            names = sorted({str(meters.get(str(r.get('meter_id')), {}).get('name') or self._labels('Unbenannter Zähler','Unnamed meter')) for r in evidence})
+            numbers = sorted({str(r['physical_meter_number']) for r in evidence if r.get('physical_meter_number')})
+            choices[f'd:{ident}'] = (dict(kind='collision', segment_id=ident), f"{label} {index}/{len(collision_groups)} · {', '.join(names + numbers)}")
+        from .coordinated_history import candidates as coordinated_candidates
+        for (mid, direction, day), mode in coordinated_candidates(before, ledger).items():
+            label = self._labels('Abrechnungsgrenze', 'Settlement boundary')
+            d = self._labels('Verbrauch','Consumption') if direction=='consumption' else self._labels('Einspeisung','Feed-in')
+            choices[f'c:{mid}:{direction}:{day}'] = (dict(kind='coordinated',meter_id=mid,direction=direction,boundary_date=day),f"{label} · {meters[mid].get('name') or self._labels('Unbenannter Zähler','Unnamed meter')} · {d} · {day}")
+        if not choices:
+            return self.async_abort(reason="historical_repair_no_candidates")
+        if user_input is not None and user_input.get('selected') in choices:
+            command = choices[user_input['selected']][0]
+            self._meter_historical_before = before
+            self._meter_historical_command = {**command, 'at': dt_util.now().isoformat()}
+            self._meter_historical_ident = str(uuid.uuid4())
+            self._meter_historical_boundaries = []
+            if command['kind'] == 'assignment':
+                return await self.async_step_historical_repair_boundary()
+            if command['kind'] in ('collision', 'journal_rebind'):
+                return await self.async_step_historical_repair_evidence()
+            if command['kind'] == 'coordinated':
+                return await self.async_step_historical_repair_coordinated()
+            return await self.async_step_historical_repair_register()
+        return self.async_show_form(step_id='historical_repair', data_schema=vol.Schema({
+            vol.Required('selected'): _select([{'value': key, 'label': label} for key, (_, label) in choices.items()])
+        }), errors={'base':'historical_repair_invalid'} if user_input is not None else {})
+
+    async def async_step_historical_repair_boundary(self, user_input=None):
+        """Collect each original conflicting boundary separately with a native form."""
+        from .historical_repair import assignment_rows
+        from .settlement import assignment_link
+        from .measurement_validation import parse_reading
+        before = getattr(self, '_meter_historical_before', None)
+        command = getattr(self, '_meter_historical_command', None)
+        if not before or not command or before != dict(self.config_entry.options):
+            return self.async_abort(reason='exchange_preview_stale')
+        meter = next(m for m in before['meters'] if str(m['id']) == command['meter_id'])
+        rows = assignment_rows(meter, command['direction'])
+        index = len(self._meter_historical_boundaries)
+        if index >= len(rows)-1:
+            self._meter_historical_command['boundaries'] = deepcopy(self._meter_historical_boundaries)
+            return await self.async_step_historical_repair_evidence()
+        left, right = rows[index:index+2]
+        if user_input is not None:
+            try:
+                day = date.fromisoformat(user_input['boundary_date']).isoformat()
+                values = {k: parse_reading(str(user_input[k]).replace(',', '.')) for k in ('closing','opening')}
+                if any(v is None for v in values.values()):
+                    raise ValueError('Invalid reading')
+            except (ValueError, KeyError, TypeError):
+                pass
+            else:
+                selected_contract = user_input.get('contract_id', left['contract_id'])
+                if selected_contract == assignment_link(left['meter_snapshot'], command['direction']):
+                    self._meter_historical_boundaries.append(dict(date=day, contract_id=selected_contract, **{k:str(v) for k,v in values.items()}))
+                    return await self.async_step_historical_repair_boundary()
+        contracts = {str(c['id']): c.get('name') or self._labels('Unbenannter Vertrag','Unnamed contract') for c in [*before.get('retired_contracts', []), *before.get('contracts', [])]}
+        detail = f"{index+1}/{len(rows)-1} · {escape(str(contracts.get(left['contract_id'],self._labels('Unbekannter Vertrag','Unknown contract'))))} → {escape(str(contracts.get(right['contract_id'],self._labels('Unbekannter Vertrag','Unknown contract'))))}\n{escape(str(left.get('end')))} / {escape(str(right['start']))}"
+        return self.async_show_form(step_id='historical_repair_boundary', data_schema=vol.Schema({
+            vol.Required('contract_id', default=left['contract_id'] if left['contract_id'] in contracts else assignment_link(left['meter_snapshot'], command['direction'])): _select([{'value':cid,'label':str(name)} for cid,name in contracts.items()]),
+            vol.Required('boundary_date', default=right['start']): selector.DateSelector(),
+            vol.Required('closing', default=str(left.get('closing') or '')): str,
+            vol.Required('opening', default=str(right['opening'])): str,
+        }), description_placeholders={'details': detail}, errors={'base':'historical_repair_invalid'} if user_input is not None else {})
+
+    async def async_step_historical_repair_register(self, user_input=None):
+        """Select proven historical or current registers of one physical installation."""
+        from .historical_repair import register_candidates
+        before = getattr(self, '_meter_historical_before', None)
+        command = getattr(self, '_meter_historical_command', None)
+        if not before or not command or before != dict(self.config_entry.options):
+            return self.async_abort(reason='exchange_preview_stale')
+        rows = register_candidates(before).get(command['meter_id'], [])
+        choices = []
+        for row in rows:
+            d = self._labels('Verbrauch','Consumption') if row['direction']=='consumption' else self._labels('Einspeisung','Feed-in')
+            choices.append({'value': row['id'], 'label': f"{d} · {row.get('physical_meter_number') or '—'} · {row.get('installed_at') or '—'} → {row.get('removed_at') or self._labels('aktiv','active')}"})
+        self._disambiguate_display_choices(choices)
+        if user_input is not None:
+            ids = user_input.get('segment_ids', [])
+            if isinstance(ids,list) and ids and len(ids)==len(set(ids)) and set(ids) <= {c['value'] for c in choices}:
+                self._meter_historical_command['segment_ids'] = list(ids)
+                return await self.async_step_historical_repair_evidence()
+        return self.async_show_form(step_id='historical_repair_register', data_schema=vol.Schema({
+            vol.Required('segment_ids'): selector.SelectSelector(selector.SelectSelectorConfig(options=choices,multiple=True,mode=selector.SelectSelectorMode.LIST))
+        }), errors={'base':'historical_repair_invalid'} if user_input is not None else {})
+
+    async def async_step_historical_repair_coordinated(self, user_input=None):
+        """Collect a proven boundary and optionally a confirmed contractual date."""
+        from .assignment_history import timeline
+        from .measurement_validation import parse_reading
+        before = getattr(self,'_meter_historical_before',None)
+        command = getattr(self,'_meter_historical_command',None)
+        if not before or not command or before != dict(self.config_entry.options):
+            return self.async_abort(reason='exchange_preview_stale')
+        meter = next(m for m in before['meters'] if str(m['id'])==command['meter_id'])
+        rows = timeline(meter,command['direction'])
+        dated = bool(rows)
+        from .settlement import assignment_link
+        from .coordinated_history import _SCHEDULE
+        contract = next((c for c in before.get('contracts', []) if str(c.get('id'))==assignment_link(meter,command['direction'])),None) if not dated else None
+        if user_input is not None:
+            try:
+                day = date.fromisoformat(user_input.get('new_date') or command['boundary_date']).isoformat()
+                value = parse_reading(str(user_input['reading']).replace(',','.'))
+                current = None if dated else parse_reading(str(user_input['current_reading']).replace(',','.'))
+                if value is None or (not dated and (current is None or current < value)):
+                    raise ValueError('Invalid reading')
+                schedule=None
+                if user_input.get('adjust_period_plan'):
+                    if not contract or day==command['boundary_date']:
+                        raise ValueError('No outer date correction')
+                    schedule={k:deepcopy(contract[k]) for k in _SCHEDULE if k in contract}
+                    for key in ('contract_start','billing_period_start','contract_end'):
+                        if user_input.get(key):
+                            schedule[key]=date.fromisoformat(user_input[key]).isoformat()
+                            if key == 'billing_period_start' and 'billing_start' in schedule:
+                                schedule['billing_start']=schedule[key]
+                        elif key in ('contract_end','billing_period_start') and key in user_input:
+                            schedule.pop(key, None)
+                            if key == 'billing_period_start':
+                                schedule.pop('billing_start', None)
+                    if validate_contract_dates(schedule):
+                        raise ValueError('Invalid contract period dates')
+                    if 'billing_period_months' in user_input:
+                        schedule['billing_period_months']=editable_billing_duration(
+                            {**schedule, 'billing_period_months': user_input['billing_period_months']},
+                            contract.get('billing_period_months',12))
+            except (ValueError,KeyError,TypeError):
+                pass
+            else:
+                self._meter_historical_command = {k:v for k,v in command.items() if k!='schedule'} | {'new_date':day,'reading':str(value),'current_reading':None if dated else str(current)}
+                if schedule is not None:
+                    self._meter_historical_command['schedule']=schedule
+                return await self.async_step_historical_repair_evidence()
+        fields = {vol.Required('new_date',default=command['boundary_date']): selector.DateSelector()}
+        fields[vol.Required('reading')] = str
+        if not dated:
+            fields[vol.Required('current_reading')] = str
+            if contract:
+                fields[vol.Optional('adjust_period_plan',default=False)]=bool
+                for key in ('contract_start','contract_end'):
+                    current=contract.get(key)
+                    field=vol.Optional(key,default=current) if current else vol.Optional(key)
+                    fields[field]=selector.DateSelector()
+                fields[vol.Optional('billing_period_months',default=int(contract.get('billing_period_months') or 12))]=_num(1,MAX_BILLING_PERIOD_MONTHS,1)
+                current=contract.get('billing_period_start') or contract.get('billing_start')
+                fields[vol.Optional('billing_period_start',default=current) if current else vol.Optional('billing_period_start')]=selector.DateSelector()
+        return self.async_show_form(step_id='historical_repair_coordinated',data_schema=_BillingFormSchema(fields),description_placeholders={'details':escape(command['boundary_date'])},errors={'base':'historical_repair_invalid'} if user_input is not None else {})
+
+    async def async_step_historical_repair_evidence(self, user_input=None):
+        """Rebuild the preview against committed ledger evidence off the event loop."""
+        from .historical_repair import stage
+        from .database import load_data
+        before = getattr(self, '_meter_historical_before', None)
+        command = getattr(self, '_meter_historical_command', None)
+        if not before or not command or before != dict(self.config_entry.options):
+            return self.async_abort(reason='exchange_preview_stale')
+        errors = {}
+        if user_input is not None:
+            command = {**command, 'reason':str(user_input.get('reason','')).strip()}
+            try:
+                if command['kind'] == 'collision':
+                    from .register_collision import stage as stage_collision
+                    from .database import register_collision_sources
+                    raw, ledger, runtime = await async_database_job(self.hass, register_collision_sources, self.hass)
+                    after = await self.hass.async_add_executor_job(stage_collision,before,raw,ledger,runtime,command,self._meter_historical_ident)
+                elif command['kind']=='journal_rebind':
+                    from .journal_rebinding import stage as rebind_stage
+                    from .database import register_collision_sources
+                    _, ledger, runtime = await async_database_job(self.hass, register_collision_sources, self.hass)
+                    after = await self.hass.async_add_executor_job(rebind_stage,before,ledger,runtime,command,self._meter_historical_ident)
+                elif command['kind']=='coordinated':
+                    from .coordinated_history import stage as coordinated_stage
+                    from .database import register_collision_sources
+                    _, ledger, runtime = await async_database_job(self.hass,register_collision_sources,self.hass)
+                    after, originals, planned = await self.hass.async_add_executor_job(coordinated_stage,before,ledger,command,self._meter_historical_ident,runtime,getattr(self.hass.config,'time_zone','UTC') or 'UTC')
+                    self._meter_historical_previews = list(zip(originals,planned,strict=True))
+                else:
+                    ledger = await async_database_job(self.hass,load_data,self.hass)
+                    after = await self.hass.async_add_executor_job(stage,before,ledger,command,self._meter_historical_ident)
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                errors['base']='historical_repair_invalid'
+            except (OSError, SQLiteError):
+                errors['base']='database_error'
+            else:
+                self._meter_historical_command = command
+                self._meter_historical_after = after
+                return await self.async_step_historical_repair_confirm()
+        return self.async_show_form(step_id='historical_repair_evidence', data_schema=vol.Schema({vol.Required('reason'):str}), errors=errors)
+
+    async def async_step_historical_repair_confirm(self, user_input=None):
+        """Commit the exact confirmed preview via the existing recovery journal."""
+        before = getattr(self, '_meter_historical_before', None)
+        after = getattr(self, '_meter_historical_after', None)
+        command = getattr(self, '_meter_historical_command', None)
+        if not before or not after or not command or before != dict(self.config_entry.options):
+            return self.async_abort(reason='exchange_preview_stale')
+        errors = {}
+        if user_input is not None:
+            if user_input.get('confirm') is not True:
+                errors['base']='reset_confirmation_required'
+            else:
+                try:
+                    await self._commit_register_change(before,after,self._meter_historical_ident,assignment_mode={'collision':'register_collision_repair','coordinated':'coordinated_history','journal_rebind':'journal_rebinding'}.get(command['kind'],'historical_repair'))
+                except ValueError:
+                    errors['base']='historical_repair_invalid'
+                except Exception:
+                    _LOGGER.exception('VerbrauchsMonitor: historical repair not verified')
+                    return self.async_abort(reason='exchange_commit_failed')
+                else:
+                    return await self.async_step_meter_assignment_success()
+        if command['kind']=='assignment':
+            names = {str(c['id']): c.get('name') or self._labels('Unbenannter Vertrag','Unnamed contract') for c in [*before.get('retired_contracts', []), *before.get('contracts', [])]}
+            details = '\n'.join(f"{names.get(b.get('contract_id'), self._labels('Unbekannter Vertrag','Unknown contract'))} · {b['date']} · {b['closing']} / {b['opening']} kWh" for b in command['boundaries'])
+        elif command['kind']=='coordinated':
+            details = f"{command['boundary_date']} → {command['new_date']} · {command['reading']} kWh"
+            if command['current_reading'] is not None:
+                first = any(old['period_start']==command['boundary_date'] for old,_ in self._meter_historical_previews)
+                details += '\n' + (self._labels('Erster historischer Anfangsstand wird korrigiert.', 'First historical opening reading will be corrected.') if first else self._labels('Laufender Anfangsstand wird korrigiert.', 'Current opening reading will be corrected.'))
+            if command.get('schedule') is not None:
+                old_plan=next(c for c in before['contracts'] if str(c['id'])==str(self._meter_historical_previews[0][0]['contract_id']))
+                new_plan=command['schedule']
+                details += '\n' + self._labels('Vertragsperiodenplan:', 'Contract period plan:')
+                for key,de,en in (('contract_start','Vertragsbeginn','Contract start'),('billing_period_start','Abrechnungsbeginn','Billing start'),('contract_end','Vertragsende','Contract end'),('billing_period_months','Abrechnungsdauer (Monate)','Billing duration (months)')):
+                    if key in old_plan or key in new_plan:
+                        details += f"\n{self._labels(de,en)}: {old_plan.get(key,'–')} → {new_plan.get(key,'–')}"
+            for old,new in self._meter_historical_previews:
+                a,b = old['result_snapshot']['lines'][0],new['result_snapshot']['lines'][0]
+                details += f"\n{old['contract_snapshot'].get('name') or self._labels('Unbekannter Vertrag','Unknown contract')} · {old['period_start']} – {old['period_end']} → {new['period_start']} – {new['period_end']} · {a['energy_kwh']} → {b['energy_kwh']} kWh · {a['balance']} → {b['balance']} €"
+        elif command['kind']=='journal_rebind':
+            details = self._labels('Alle ursprünglichen Beobachtungen und Korrekturen bleiben erhalten. Nur die Journalidentität wird geändert.', 'All original observations and corrections are preserved. Only the journal identity changes.')
+        elif command['kind']=='collision':
+            from .register_collision import event_for
+            event = event_for({'id':self._meter_historical_ident,'after':after})
+            original = event['original']
+            from .register_collision import collision_ids
+            details = self._labels('Betroffene Registergruppen:', 'Affected register groups:') + f' {len(collision_ids(command))}'
+            details += '\n' + self._labels('Kopien in Konfiguration / SQLite:', 'Copies in configuration / SQLite:') + f" {len(original['options'])} / {len(original['sql'])}"
+            for row in event['replacement']:
+                direction = self._labels('Verbrauch','Consumption') if row['direction']=='consumption' else self._labels('Einspeisung','Feed-in')
+                details += f"\n{direction} · {row.get('physical_meter_number') or '—'} · {row['installed_at']} → {row.get('removed_at') or self._labels('aktiv','active')} · {row['start_reading']} → {row.get('end_reading') or '—'} kWh"
+        else:
+            chosen = set(command['segment_ids'])
+            details = '\n'.join(f"{self._labels('Verbrauch','Consumption') if r['direction']=='consumption' else self._labels('Einspeisung','Feed-in')} · {r.get('physical_meter_number') or '—'} · {r.get('installed_at') or '—'} – {r.get('removed_at') or self._labels('aktiv','active')}" for r in after.get('physical_meter_periods', []) if r.get('id') in chosen)
+        return self.async_show_form(step_id='historical_repair_confirm', data_schema=vol.Schema({vol.Required('confirm',default=False):bool}), description_placeholders={'details':escape(details)+'\n\n'+escape(command['reason'])}, errors=errors)
+
+    def _logical_topology_candidates(self, options):
+        """Offer commissioned areas; the backend validates complete shared scopes."""
+        return {str(m["id"]):m for m in options.get("meters", []) if _active_meter(m)
+                and not m.get("deferred_direction_contracts")
+                and any(m.get(f"{d}_entity") for d in ("consumption", "feed_in"))}
+
+    async def async_step_logical_topology(self, user_input=None):
+        """Choose one predecessor for a split or two for a merge."""
+        from datetime import time
+        before=deepcopy(dict(self.config_entry.options))
+        candidates=self._logical_topology_candidates(before)
+        if not candidates:
+            return await self.async_step_meter_exchange_unavailable()
+        now=dt_util.now()
+        choices=[{"value":mid,"label":str(m.get("name") or self._labels("Unbenannter Bereich","Unnamed area"))} for mid,m in candidates.items()]
+        excluded = [str(m.get("name") or self._labels("Unbenannter Bereich","Unnamed area")) for m in before.get("meters",[]) if _active_meter(m) and m.get("deferred_direction_contracts")]
+        if user_input is not None:
+            try:
+                ids=user_input["selected_meters"]
+                if not isinstance(ids,list) or len(ids) not in (1,2) or len(set(ids))!=len(ids) or set(ids)-candidates.keys():
+                    raise ValueError("Invalid predecessors")
+                day=date.fromisoformat(user_input["effective_date"])
+                at=datetime.combine(day,time.min,tzinfo=now.tzinfo)
+                if at>now:
+                    raise ValueError("Future transition")
+                self._exchange_logical_before=before
+                self._exchange_logical_args={"predecessors":ids,"at":at,"transaction":str(uuid.uuid4())}
+                return await self.async_step_logical_topology_readings()
+            except (ValueError,TypeError,KeyError):
+                pass
+        return self.async_show_form(step_id="logical_topology",data_schema=vol.Schema({
+            vol.Required("selected_meters"):selector.SelectSelector(selector.SelectSelectorConfig(options=choices,multiple=True,mode=selector.SelectSelectorMode.LIST)),
+            vol.Required("effective_date",default=now.date().isoformat()):selector.DateSelector(selector.DateSelectorConfig())}),
+            description_placeholders={"excluded": (self._labels("Nicht auswählbar (Vertragszuordnung ausstehend): ","Unavailable (contract assignment pending): ") + ", ".join(excluded)) if excluded else ""},
+            errors={"base":"logical_topology_invalid"} if user_input is not None else {})
+
+    async def async_step_logical_topology_readings(self,user_input=None):
+        """Collect verified predecessor readings and evidence first."""
+        return await self._logical_topology_form(user_input, successors=False)
+
+    async def async_step_logical_topology_successors(self,user_input=None):
+        """Collect new areas only after the previous readings have been checked."""
+        return await self._logical_topology_form(user_input, successors=True)
+
+    async def _logical_topology_form(self,user_input=None, *, successors):
+        """Stage both forms; the final confirmation remains the only write."""
+        from .logical_topology import stage_logical_transition, DIRECTIONS
+        from .settlement import contract_billing_directions
+        from .measurement_validation import reading_from_state
+        before=getattr(self,"_exchange_logical_before",None); args=getattr(self,"_exchange_logical_args",None)
+        if before is None or not args or before!=dict(self.config_entry.options):
+            return self.async_abort(reason="exchange_preview_stale")
+        old=[self._logical_topology_candidates(before)[mid] for mid in args["predecessors"]]
+        count=3-len(old); directions=[d for d in DIRECTIONS if any(m.get(f"{d}_entity") for m in old)]
+        fields={}; choices={}; labels=[]
+        from html import escape
+        for i,m in enumerate(old,1):
+            labels.append(f"{i}: {escape(str(m.get('name') or self._labels('Unbenannter Bereich','Unnamed area')))}")
+            for d in directions:
+                if m.get(f"{d}_entity"):
+                    fields[vol.Required(f"old_{i}_{d}")]=str
+        for d in directions:
+            choices[d]=[{"value":"__none__","label":self._labels("Nicht vorhanden","Not configured")},
+                        *[{"value":str(c["id"]),"label":str(c.get("name") or self._labels("Unbenannter Vertrag","Unnamed contract"))} for c in before.get("contracts",[]) if d in contract_billing_directions(c)]]
+        for i in range(1,count+1):
+            fields[vol.Required(f"new_{i}_name")]=str
+            fields[vol.Optional(f"new_{i}_number")]=str
+            for d in directions:
+                fields[vol.Required(f"new_{i}_{d}_contract",default="__none__")]=_select(choices[d])
+                fields[vol.Optional(f"new_{i}_{d}_opening")]=str
+                fields[vol.Required(f"new_{i}_{d}_manual",default=False)]=bool
+                fields[vol.Optional(f"new_{i}_{d}_entity")]=_entity()
+        fields[vol.Required("evidence")]=str
+        from .accounting_ownership import billing_scope_key
+        if any(billing_scope_key(m)[0]=='contract' for m in old):
+            fields[vol.Optional("shared_finance",default=False)]=bool
+        page = "logical_topology_successors" if successors else "logical_topology_readings"
+        old_fields = {k:v for k,v in fields.items() if not str(getattr(k,"schema",getattr(k,"name",k))).startswith("new_")}
+        new_fields = {k:v for k,v in fields.items() if str(getattr(k,"schema",getattr(k,"name",k))).startswith("new_")}
+        if not successors and user_input is not None and "new_1_name" not in user_input:
+            try:
+                if not str(user_input["evidence"]).strip():
+                    raise ValueError("Missing evidence")
+                for k in old_fields:
+                    if str(getattr(k,"schema",getattr(k,"name",k))).startswith("old_") and _parse_localized_decimal(user_input[str(getattr(k,"schema",getattr(k,"name",k)))]) < 0:
+                        raise ValueError("Negative reading")
+                self._exchange_logical_old_input = dict(user_input)
+                return await self.async_step_logical_topology_successors()
+            except (ValueError,TypeError,KeyError,ArithmeticError):
+                return self.async_show_form(step_id=page,data_schema=vol.Schema(old_fields),description_placeholders={"predecessors":" / ".join(labels)},errors={"base":"logical_topology_invalid"})
+        if successors and user_input is not None:
+            user_input={**getattr(self,"_exchange_logical_old_input",{}),**user_input}
+        if user_input is not None:
+            try:
+                closings={str(m["id"]):{d:format(_parse_localized_decimal(user_input[f"old_{i}_{d}"]),"f") for d in directions if m.get(f"{d}_entity")} for i,m in enumerate(old,1)}
+                successors=[]
+                for i in range(1,count+1):
+                    registers={}
+                    for d in directions:
+                        prefix=f"new_{i}_{d}_"; cid=user_input[prefix+"contract"]
+                        if cid=="__none__":
+                            if user_input.get(prefix+"opening") not in (None,"") or user_input.get(prefix+"entity") or user_input.get(prefix+"manual"):
+                                raise ValueError("Unused register values")
+                            continue
+                        opening=format(_parse_localized_decimal(user_input[prefix+"opening"]),"f")
+                        manual=user_input[prefix+"manual"]; entity=user_input.get(prefix+"entity") or ""
+                        if not manual:
+                            value=reading_from_state(self.hass.states.get(entity))
+                            if value is None or value<Decimal(opening):
+                                raise ValueError("Invalid automatic opening")
+                        registers[d]={"contract_id":cid,"opening":opening,"manual":manual,"entity":entity}
+                    successors.append({"name":user_input[f"new_{i}_name"],"number":user_input.get(f"new_{i}_number") or "","registers":registers})
+                command={**args,"closings":closings,"successors":successors,"now":dt_util.now(),"evidence":user_input["evidence"]}
+                if user_input.get("shared_finance") is True:
+                    from .database import load_data
+                    from .temporal_advances import fingerprint
+                    ledger=await async_database_job(self.hass,load_data,self.hass)
+                    command.update(shared_finance=True,shared_finance_fingerprint=fingerprint(ledger))
+                after=stage_logical_transition(before,**command)
+                if command.get("shared_finance"):
+                    from .logical_topology import validate_intent
+                    await self.hass.async_add_executor_job(validate_intent,before,after,command["transaction"],ledger)
+                self._exchange_logical_command=command; self._exchange_logical_after=after
+                lines=[]; names={str(c["id"]):str(c.get("name") or self._labels("Unbenannter Vertrag","Unnamed contract")) for c in before.get("contracts",[])}
+                direction_label=lambda d:self._labels("Verbrauch","Consumption") if d=="consumption" else self._labels("Einspeisung","Feed-in")
+                for m in old:
+                    lines.append(escape(str(m.get("name") or self._labels("Unbenannter Bereich","Unnamed area")))+" — "+self._labels("Endstand","Closing reading")+": "+", ".join(f"{direction_label(d)} {self._correction_kwh(v)} kWh" for d,v in closings[str(m["id"])].items()))
+                for spec in successors:
+                    lines.append(escape(spec["name"])+" — "+self._labels("Anfangsstand","Opening reading")+": "+", ".join(f"{direction_label(d)} {self._correction_kwh(r['opening'])} kWh ({escape(names[r['contract_id']])})" for d,r in spec["registers"].items()))
+                if command.get("shared_finance"):
+                    lines.append(self._labels("Gemeinsame Abschläge: Fällige Altabschläge bleiben ihren bisherigen Mitgliedern zugeordnet. Ab dem Stichtag gelten die expliziten Raten der verbleibenden Mitglieder; ohne explizite Raten wird der Vertragsabschlag einmal berücksichtigt. Neue unabhängige Bereiche verwenden ihre eigenen Verträge. Bestätige diese Regel nur, wenn sie den Vertragsunterlagen entspricht.",
+                        "Shared advances: previous due instalments retain their members. From the effective date, remaining members' explicit rates apply; without explicit rates the contract advance is counted once. New independent areas use their own contracts. Confirm this rule only if it matches the contract evidence."))
+                self._exchange_logical_preview=args["at"].date().isoformat()+"\n\n"+"\n\n".join(lines)+"\n\n"+escape(command["evidence"])
+                return await self.async_step_logical_topology_confirm()
+            except (ValueError,TypeError,KeyError,ArithmeticError):
+                pass
+        return self.async_show_form(step_id=page,data_schema=vol.Schema(new_fields if successors else old_fields),description_placeholders={"predecessors":" / ".join(labels)},errors={"base":"logical_topology_invalid"} if user_input is not None else {})
+
+    async def async_step_logical_topology_confirm(self,user_input=None):
+        """Store the verified transition atomically without moving historic bookings."""
+        from .logical_topology import stage_logical_transition
+        before=getattr(self,"_exchange_logical_before",None); after=getattr(self,"_exchange_logical_after",None); command=getattr(self,"_exchange_logical_command",None)
+        if before is None or after is None or not command or before!=dict(self.config_entry.options):
+            return self.async_abort(reason="exchange_preview_stale")
+        if user_input is not None and user_input.get("confirm") is True:
+            try:
+                if stage_logical_transition(before,**command)!=after:
+                    raise ValueError("Changed logical transition preview")
+                await self._commit_register_change(before,after,command["transaction"],assignment_mode="logical_topology")
+            except Exception:
+                _LOGGER.exception("VerbrauchsMonitor: logical transition not verified")
+                return self.async_abort(reason="exchange_commit_failed")
+            return await self.async_step_logical_topology_success()
+        return self.async_show_form(step_id="logical_topology_confirm",data_schema=vol.Schema({vol.Required("confirm",default=False):bool}),description_placeholders={"preview":self._exchange_logical_preview},errors={"base":"reset_confirmation_required"} if user_input is not None else {})
+
+    async def async_step_logical_topology_success(self,user_input=None):
+        """Acknowledge only a verified transition."""
+        if user_input is not None:
+            return await self.async_step_meters()
+        return self.async_show_form(step_id="logical_topology_success",data_schema=vol.Schema({}))
+
+    async def async_step_topology_exchange(self, user_input=None):
+        """Select physical installations, rather than deleting logical meters."""
+        from .topology_runtime import groups, selected_registers, physical_number
+        from .manual_source import parse_observed_at
+        before = deepcopy(dict(self.config_entry.options))
+        available = groups(before)
+        if not available:
+            return await self.async_step_meter_exchange_unavailable()
+        choices = []
+        for ident, registers in available.items():
+            label = " / ".join(dict.fromkeys(str(m.get("name") or self._labels("Stromzähler", "Electricity meter")) for m,d in registers))
+            number = physical_number(*registers[0])
+            choices.append({"value":ident,"label":f"{label} · {number}" if number else label})
+        schema = vol.Schema({
+            vol.Required("selected_groups"):selector.SelectSelector(selector.SelectSelectorConfig(options=choices,multiple=True,mode=selector.SelectSelectorMode.LIST)),
+            vol.Required("replacement_count"):_select([{"value":"1","label":self._labels("Ein physischer Zähler", "One physical meter")},{"value":"2","label":self._labels("Zwei physische Zähler", "Two physical meters")}]),
+            vol.Required("exchange_date",default=dt_util.now().date().isoformat()):selector.DateSelector(selector.DateSelectorConfig()),
+            vol.Required("exchange_time",default="08:00:00"):selector.TimeSelector(selector.TimeSelectorConfig())})
+        if user_input is not None:
+            try:
+                selected=user_input["selected_groups"]
+                registers=selected_registers(before,selected)
+                count=int(user_input["replacement_count"])
+                if count not in (1,2) or count>len(registers):
+                    raise ValueError("Invalid replacement count")
+                local_now=dt_util.now()
+                if "exchange_datetime" in user_input:
+                    stamp=parse_observed_at(user_input["exchange_datetime"],local_now).astimezone(local_now.tzinfo)
+                else:
+                    from datetime import time
+                    wall=datetime.combine(date.fromisoformat(user_input["exchange_date"]), time.fromisoformat(user_input["exchange_time"]))
+                    if wall.tzinfo is not None:
+                        raise ValueError("Unexpected time offset")
+                    stamp=wall.replace(tzinfo=local_now.tzinfo)
+                    # Reject nonexistent or ambiguous civil times rather than invent a timestamp.
+                    if stamp.utcoffset()!=stamp.replace(fold=1).utcoffset():
+                        raise ValueError("Ambiguous or nonexistent local time")
+                self._exchange_topology_before=before
+                self._exchange_topology_args=dict(group_ids=selected,replacement_count=count,at=stamp,transaction=str(uuid.uuid4()))
+                return await self.async_step_topology_exchange_readings()
+            except (ValueError,TypeError,KeyError):
+                pass
+        return self.async_show_form(step_id="topology_exchange",data_schema=schema,errors={"base":"topology_invalid"} if user_input is not None else {})
+
+    async def async_step_topology_exchange_readings(self, user_input=None):
+        """Require both observed boundaries for every affected register."""
+        from .topology_runtime import selected_registers, stage_topology, register_direction
+        before=getattr(self,"_exchange_topology_before",None)
+        args=getattr(self,"_exchange_topology_args",None)
+        if before is None or args is None or before!=dict(self.config_entry.options):
+            return self.async_abort(reason="exchange_preview_stale")
+        registers=selected_registers(before,args["group_ids"])
+        fields={}
+        for key in registers if args["replacement_count"]==2 else ("combined",):
+            fields[vol.Optional(f"{key}_number")]=str
+        for slot in registers:
+            d = register_direction(slot)
+            fields[vol.Required(f"{slot}_closing")]=str
+            fields[vol.Required(f"{slot}_opening")]=str
+            fields[vol.Required(f"{slot}_manual",default=False)]=bool
+            fields[vol.Optional(f"{slot}_entity")]=_entity()
+            fields[vol.Optional(f"{slot}_power_entity")]=_entity()
+            if args["at"].hour == args["at"].minute == args["at"].second == args["at"].microsecond == 0:
+                from .assignment_history import effective_link
+                from .settlement import contract_billing_directions
+                contracts = {str(c["id"]): c for c in before.get("contracts", [])}
+                current = effective_link(registers[slot], d, contracts)
+                candidates = [{"value": cid, "label": str(c.get("name") or self._labels("Vertrag", "Contract"))}
+                              for cid, c in contracts.items() if cid != current and d in contract_billing_directions(c)]
+                if candidates:
+                    fields[vol.Optional(f"{slot}_target_contract")]=_select(candidates)
+        if user_input is not None:
+            try:
+                values=dict(user_input)
+                for slot in registers:
+                    for key in (f"{slot}_closing",f"{slot}_opening"):
+                        values[key]=str(_parse_localized_meter_reading(values[key]))
+                after=stage_topology(before,**args,now=dt_util.now(),fields=values)
+                old_ids={str(m["id"]) for m in registers.values()}
+                for m in after["meters"]:
+                    if str(m["id"]) in old_ids and (self._unknown_meter_entities(m) or self._meter_unit_errors(m)):
+                        raise ValueError("Invalid measurement entity")
+                self._exchange_topology_after=after
+                self._exchange_topology_now=datetime.fromisoformat(next(c["recorded_at"] for m in after["meters"] for c in m.get("meter_changes",[]) if c.get("exchange_id")==args["transaction"]))
+                self._exchange_topology_values=values
+                lines=[]
+                for slot,m in registers.items():
+                    d = register_direction(slot)
+                    name=m.get("name") or self._labels("Stromzähler","Electricity meter")
+                    new=next(x for x in after["meters"] if x["id"]==m["id"])
+                    from .topology_runtime import physical_number
+                    lines.append(f"**{escape(name)} · {self._labels('Verbrauch','Consumption') if d=='consumption' else self._labels('Einspeisung','Feed-in')}**: {escape(str(physical_number(m,d)))} → {escape(str(physical_number(new,d)))} · {self._correction_kwh(values[slot+'_closing'])} / {self._correction_kwh(values[slot+'_opening'])} kWh")
+                from .assignment_history import effective_link
+                contracts = {str(c["id"]): c for c in before.get("contracts", [])}
+                for slot, m in registers.items():
+                    d = register_direction(slot)
+                    new = next(x for x in after["meters"] if x["id"] == m["id"])
+                    old_id, new_id = effective_link(m, d, contracts), effective_link(new, d, contracts)
+                    if old_id != new_id:
+                        lines.append(f"{self._labels('Vertragswechsel', 'Contract change')}: {escape(str(contracts[old_id].get('name') or self._labels('Bisheriger Vertrag','Previous contract')))} → {escape(str(contracts[new_id].get('name') or self._labels('Neuer Vertrag','New contract')))}")
+                self._exchange_topology_preview="\n\n".join(lines)
+                return await self.async_step_topology_exchange_confirm()
+            except (ValueError,KeyError,TypeError,ArithmeticError):
+                pass
+        labels = []
+        for slot, meter in registers.items():
+            d = register_direction(slot)
+            if d + '_2' in registers:
+                direction_label = self._labels('Verbrauch','Consumption') if d == 'consumption' else self._labels('Einspeisung','Feed-in')
+                labels.append(f"{direction_label} {2 if slot.endswith('_2') else 1}: {escape(str(meter.get('name') or self._labels('Stromzähler','Electricity meter')))}")
+        return self.async_show_form(step_id="topology_exchange_readings",data_schema=vol.Schema(fields),description_placeholders={"registers": "\n\n".join(labels)},errors={"base":"topology_invalid"} if user_input is not None else {})
+
+    async def async_step_topology_exchange_confirm(self,user_input=None):
+        """Commit all physical changes together, never on a partial selection."""
+        before=getattr(self,"_exchange_topology_before",None)
+        after=getattr(self,"_exchange_topology_after",None)
+        args=getattr(self,"_exchange_topology_args",None)
+        if before is None or after is None or not args or before!=dict(self.config_entry.options):
+            return self.async_abort(reason="exchange_preview_stale")
+        if user_input is not None and user_input.get("confirm") is True:
+            try:
+                from .topology_runtime import stage_topology
+                checked=stage_topology(before,**args,now=self._exchange_topology_now,fields=self._exchange_topology_values)
+                if checked!=after:
+                    raise ValueError("Changed topology preview")
+                mode = "topology_assignment" if any(c.get("combined_assignment_command") and c.get("exchange_id") == args["transaction"] for m in after["meters"] for c in m.get("meter_changes", [])) else None
+                await self._commit_register_change(before,after,args["transaction"],assignment_mode=mode)
+            except Exception:
+                _LOGGER.exception("VerbrauchsMonitor: topology exchange not verified")
+                return self.async_abort(reason="exchange_commit_failed")
+            return await self.async_step_meter_exchange_success()
+        return self.async_show_form(step_id="topology_exchange_confirm",data_schema=vol.Schema({vol.Required("confirm",default=False):bool}),description_placeholders={"preview":self._exchange_topology_preview},errors={"base":"reset_confirmation_required"} if user_input is not None else {})
+
+    async def async_step_source_switch(self,user_input=None):
+        """Select exactly one unchanged physical counter register."""
+        before=deepcopy(dict(self.config_entry.options))
+        candidates={f"{m['id']}:{d}":(m,d) for m in before.get("meters",[]) if _active_meter(m) for d in ("consumption","feed_in") if m.get(f"{d}_entity")}
+        if not candidates:
+            return await self.async_step_meter_exchange_unavailable()
+        if user_input is not None and user_input.get("selected") in candidates:
+            self._exchange_source_before=before
+            self._exchange_source_meter,self._exchange_source_direction=candidates[user_input["selected"]]
+            return await self.async_step_source_switch_mode()
+        choices=[{"value":k,"label":f"{m.get('name') or self._labels('Stromzähler','Electricity meter')} · {self._labels('Verbrauch','Consumption') if d=='consumption' else self._labels('Einspeisung','Feed-in')}"} for k,(m,d) in candidates.items()]
+        return self.async_show_form(step_id="source_switch",data_schema=vol.Schema({vol.Required("selected"):_select(choices)}),errors={"base":"source_switch_invalid"} if user_input is not None else {})
+
+    async def async_step_source_switch_mode(self,user_input=None):
+        from .manual_source import manual_direction
+        meter=getattr(self,"_exchange_source_meter",None)
+        direction=getattr(self,"_exchange_source_direction",None)
+        if not meter or self._exchange_source_before!=dict(self.config_entry.options):
+            return self.async_abort(reason="exchange_preview_stale")
+        modes=[{"value":"automatic","label":self._labels("Automatisch", "Automatic")}]
+        if not manual_direction(meter,direction):
+            modes.append({"value":"manual","label":self._labels("Manuell", "Manual")})
+        if user_input is not None and user_input.get("mode") in {row["value"] for row in modes}:
+            self._exchange_source_mode=user_input["mode"]
+            return await self.async_step_source_switch_boundary()
+        return self.async_show_form(step_id="source_switch_mode",data_schema=vol.Schema({vol.Required("mode"):_select(modes)}),errors={"base":"source_switch_invalid"} if user_input is not None else {})
+
+    async def async_step_source_switch_boundary(self,user_input=None):
+        """Require explicit manual evidence or a valid timestamped automatic reading."""
+        from .manual_source import manual_source_id, measurement_state, observation_time, journal_for_entry, parse_observed_at
+        from .measurement_validation import reading_from_state
+        from .acquisition_switch import stage_switch
+        meter=getattr(self,"_exchange_source_meter",None); d=getattr(self,"_exchange_source_direction",None)
+        before=getattr(self,"_exchange_source_before",None)
+        if not meter or before!=dict(self.config_entry.options):
+            return self.async_abort(reason="exchange_preview_stale")
+        manual=self._exchange_source_mode=="manual"
+        fields={vol.Required("reading"):str,vol.Required("measured_at",default=dt_util.now().isoformat(timespec="seconds")):str} if manual else {vol.Required("source_entity"):_entity()}
+        if user_input is not None:
+            try:
+                now=dt_util.now()
+                if manual:
+                    source=manual_source_id(meter["id"],d)
+                    stamp=parse_observed_at(user_input["measured_at"],now)
+                    value=Decimal(str(_parse_localized_meter_reading(user_input["reading"])))
+                else:
+                    source=user_input["source_entity"]
+                    state=measurement_state(self.hass,source)
+                    stamp,value=observation_time(state),reading_from_state(state)
+                    if stamp is None or value is None:
+                        raise ValueError("No valid automatic measurement")
+                old_state=measurement_state(self.hass,meter[f"{d}_entity"])
+                old_stamp,old_value=observation_time(old_state),reading_from_state(old_state)
+                if old_stamp is not None and old_value is not None and (stamp<old_stamp or value<old_value):
+                    raise ValueError("New reading precedes last valid observation")
+                journal=await async_database_job(self.hass,journal_for_entry,self.hass,meter,d,stamp)
+                ident=str(uuid.uuid4())
+                after=stage_switch(before,meter["id"],d,source=source,observed_at=stamp,value=value,now=now,ident=ident,journal=journal)
+                self._exchange_source_after=after
+                self._exchange_source_id=ident
+                self._exchange_source_preview=f"{escape(meter.get('name') or self._labels('Stromzähler','Electricity meter'))} · {self._labels('Manuell','Manual') if manual else self._labels('Automatisch','Automatic')} · {self._correction_kwh(value)} kWh · {stamp.strftime(self._labels('%d.%m.%Y %H:%M:%S','%Y-%m-%d %H:%M:%S'))}"
+                return await self.async_step_source_switch_confirm()
+            except (ValueError,KeyError,TypeError,ArithmeticError,OSError,SQLiteError):
+                pass
+        return self.async_show_form(step_id="source_switch_boundary",data_schema=vol.Schema(fields),errors={"base":"source_switch_invalid"} if user_input is not None else {})
+
+    async def async_step_source_switch_confirm(self,user_input=None):
+        before=getattr(self,"_exchange_source_before",None);after=getattr(self,"_exchange_source_after",None)
+        if before is None or after is None or before!=dict(self.config_entry.options):
+            return self.async_abort(reason="exchange_preview_stale")
+        if user_input is not None and user_input.get("confirm") is True:
+            try:
+                await self._commit_register_change(before,after,self._exchange_source_id)
+            except Exception:
+                _LOGGER.exception("VerbrauchsMonitor: acquisition switch not verified")
+                return self.async_abort(reason="exchange_commit_failed")
+            return await self.async_step_source_switch_success()
+        return self.async_show_form(step_id="source_switch_confirm",data_schema=vol.Schema({vol.Required("confirm",default=False):bool}),description_placeholders={"preview":self._exchange_source_preview},errors={"base":"reset_confirmation_required"} if user_input is not None else {})
+
+    async def async_step_source_switch_success(self,user_input=None):
+        if user_input is not None:
+            return await self.async_step_init()
+        return self.async_show_form(step_id="source_switch_success",data_schema=vol.Schema({}))
 
     async def async_step_meter_exchange_unavailable(self, user_input=None):
         """Offer a return to the menu when an exchange cannot be performed."""
         if user_input is not None:
-            return await self.async_step_meter_exchange_menu()
+            return await self.async_step_meters()
         return self.async_show_form(step_id="meter_exchange_unavailable", data_schema=vol.Schema({}))
 
     async def async_step_meter_exchange(self, user_input=None):
         """Select one prepared replacement, one active logical meter and the exchange timestamp."""
         meters = [dict(item) for item in self.config_entry.options.get("meters", [])]
         prepared_all = [m for m in meters if m.get("meter_status") == "tausch_vorbereitet" or m.get("exchange_prepared")]
-        active_all = [m for m in meters if m.get("meter_status", "aktiv") == "aktiv" and not m.get("exchange_prepared")]
+        from .manual_source import manual_direction
+        active_all = [m for m in meters if m.get("meter_status", "aktiv") == "aktiv" and not m.get("exchange_prepared") and not m.get("physical_registers") and not any(manual_direction(m,d) for d in ("consumption","feed_in"))]
 
         def directions(meter):
             """Return the physical meter's measured directions for safe matching."""
@@ -1961,7 +3976,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             return self.async_show_form(step_id="meter_exchange", data_schema=vol.Schema({}), errors={"base": "exchange_invalid_datetime"})
         new_meter = next((m for m in prepared if str(m.get("id")) == new_id), None)
         old_meter = next((m for m in active if str(m.get("id")) == old_id), None)
-        if new_meter is None or old_meter is None or directions(new_meter) != directions(old_meter):
+        if new_meter is None or old_meter is None or (new_meter, old_meter) not in compatible_pairs:
             return self.async_show_form(step_id="meter_exchange", data_schema=vol.Schema({}), errors={"base": "exchange_invalid_selection"})
         self._exchange_context = {"new_id": new_id, "old_id": old_id, "exchange_datetime": stamp.isoformat()}
         self._exchange_new_config = {}
@@ -2127,15 +4142,16 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         for direction, reading in readings.items():
             contract_id = old_meter.get(f"{direction}_contract_id") or old_meter.get("contract_id")
             contract = contracts.get(str(contract_id), {})
-            eligible = [m for m in self.config_entry.options.get("meters", []) if _active_meter(m)
-                        and m.get(f"{direction}_entity") and (m.get(f"{direction}_contract_id") or m.get("contract_id")) == contract_id]
-            owner = not eligible or str(eligible[0].get("id")) == str(old_meter.get("id"))
+            from .accounting_ownership import contract_participants, is_owner, advance_schedule
+            eligible = contract_participants(self.config_entry.options.get("meters", []), old_meter, contracts, direction)
+            owner = is_owner(eligible, old_meter.get("id"), direction)
             periods = {str(item["id"]): item for source in (ledger, self.config_entry.options)
                        for item in source.get("physical_meter_periods", []) if item.get("id")}
             data = {**contract, **old_meter, "name": old_meter.get("name"),
                     "vm_direction_contracts": {direction: contract},
                     "vm_physical_meter_periods": list(periods.values()),
                     "vm_advance_owners": {direction: owner}, "vm_base_charge_owner": owner,
+                    "vm_contract_advance_schedules": {direction: advance_schedule(eligible, ledger, direction, contract_id)},
                     **{key: [item for item in ledger.get(key, []) if str(item.get("meter_id")) == str(old_meter.get("id"))
                               and (key != "bookings" or item.get("status") == "assigned")
                               and (key != "monthly_advances" or not item.get("superseded"))
@@ -2149,7 +4165,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 start, end = billing_window(data, direction, stamp.date())
                 if not contract or start is None or not ledger:
                     raise ValueError("Missing accounting inputs")
-                line = live_settlement_line(data, str(old_meter.get("id")), direction, reading["value"], start, end)
+                line = live_settlement_line(data, str(old_meter.get("id")), direction, reading["value"], start, end, as_of=stamp)
                 financial_projection[direction] = {"status": "calculated", "energy_kwh": line["energy_kwh"],
                     "energy_amount": line["energy_amount"], "projected_balance": line["balance"],
                     **{key: line[key] for key in ("base_amount", "advances", "payments", "credits", "charges", "corrections")}}
@@ -2325,6 +4341,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         else:
             for key in ("feed_in_entity", "feed_in_power_entity", "previous_feed_in_reading"):
                 old.pop(key, None)
+        from .accounting_ownership import billing_scope_key
+        old.setdefault("billing_scope", billing_scope_key(old)[0])
         old["measurement_directions"] = list(new.get("measurement_directions") or [])
         old["meter_status"] = "aktiv"
         old["exchange_prepared"] = False
@@ -2402,21 +4420,51 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     async def async_step_meter_exchange_success(self, user_input=None):
         """Acknowledge only a verified SQLite projection of the exchange."""
         if user_input is not None:
-            return await self.async_step_init()
+            return await self.async_step_meters()
         return self.async_show_form(step_id="meter_exchange_success", data_schema=vol.Schema({}))
+
+    def _meter_action_groups(self):
+        """Keep the native selector valid; grouping is a presentation enhancement."""
+        from .reading_corrections import exchange_choices
+        def option(value, german, english):
+            return {"value": value, "label": self._labels(german, english)}
+        groups = [
+            {"label": "", "options": [
+                option("new", "Neuen Stromzähler anlegen", "Create electricity meter"),
+                option("edit", "Stromzähler bearbeiten", "Edit electricity meter"),
+                option("delete", "Stromzähler löschen", "Delete electricity meter"),
+                option("assignment_correct", "Falsche Vertragszuordnung korrigieren", "Correct incorrect contract assignment"),
+                option("assignment_switch", "Vertragswechsel durchführen", "Switch contract")]},
+            {"label": "", "options": [option("exchange", "Zählertausch durchführen", "Replace meter"),
+                option("topology_exchange", "Zähler ersetzen, aufteilen oder zusammenführen", "Replace, split or merge physical meters"),
+                option("source_switch", "Erfassungsart oder Messquelle wechseln", "Switch acquisition mode or measurement source"),
+                option("journal_epoch_evidence", "Historische Zählerresets und Überläufe dokumentieren", "Document historical register resets and rollovers")]},
+            {"label": self._labels("Automatische Zählerstandserfassung", "Automatic meter readings"), "options": [
+                option("automatic_list", "Automatisch erfasste Zählerstände anzeigen", "View automatically recorded meter readings"),
+                option("automatic_correct", "Automatisch erfassten Zählerstand korrigieren", "Correct automatically recorded meter reading"),
+                option("automatic_delete", "Automatisch erfassten Zählerstand löschen", "Delete automatically recorded meter reading")]},
+            {"label": self._labels("Manuelle Zählerstandserfassung", "Manual meter readings"), "options": [
+                option("reading_add", "Zählerstand manuell eintragen", "Enter meter reading manually"),
+                option("reading_list", "Manuell eingetragene Zählerstände anzeigen", "View manually entered meter readings"),
+                option("reading_correct", "Manuell eingetragenen Zählerstand korrigieren", "Correct manually entered meter reading"),
+                option("reading_delete", "Manuell eingetragenen Zählerstand löschen", "Delete manually entered meter reading")]},
+        ]
+        # Also offer the repair entry for database-only legacy collisions,
+        # which may have no surviving historical segment in HA options.
+        if self.config_entry.options.get('meters'):
+            groups[1]["options"].append(option("historical_repair", "Historische Zuordnung nach Nachweis korrigieren", "Repair historical assignment with evidence"))
+        if self._logical_topology_candidates(self.config_entry.options):
+            groups[1]["options"].append(option("logical_topology", "Logische Abrechnungsbereiche aufteilen oder zusammenführen", "Split or merge logical billing areas"))
+        if exchange_choices(self.config_entry.options):
+            groups[1]["options"].append(option("exchange_correct", "Zählerstände eines Zählertauschs korrigieren", "Correct meter exchange readings"))
+        return groups
 
     def _meter_select_schema(self, meters, action="new", include_action=True):
         """Build either the action selector or the follow-up meter selector."""
         fields = {}
         if include_action:
-            actions = [
-                {"value": "new", "label": self._labels("Neuen Stromzähler anlegen", "Create electricity meter")},
-                {"value": "edit", "label": self._labels("Stromzähler bearbeiten", "Edit electricity meter")},
-                {"value": "delete", "label": self._labels("Stromzähler löschen", "Delete electricity meter")},
-            ]
-            fields[vol.Required("action", default="new")] = selector.SelectSelector(
-                selector.SelectSelectorConfig(options=actions, mode=selector.SelectSelectorMode.DROPDOWN)
-            )
+            actions = [item for group in self._meter_action_groups() for item in group["options"]]
+            fields[vol.Required("action", default=action)] = _select(actions)
         elif meters:
             options = [{"value": str(meter["id"]), "label": (f"{meter.get('name', '')} – {meter.get('meter_number', '')} ({self._labels('vorbereitet', 'prepared')})" if not _active_meter(meter) else meter.get("name", self._labels("Stromzähler", "Electricity meter")))} for meter in sorted(meters, key=_direction_order)]
             fields[vol.Required("selected", default=options[0]["value"])] = _select(options)
@@ -2441,15 +4489,36 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if user_input is not None:
             name = str(user_input.get("name", "")).strip()
             number = str(user_input.get("meter_number", "")).strip()
-            consumption_entity = user_input.get("consumption_entity")
-            contract_id = user_input.get("contract_id")
+            consumption_entity = user_input.get("consumption_entity", old.get("consumption_entity"))
+            contract_id = user_input.get("contract_id", old.get("contract_id"))
             errors = {}
+            if old.get("id"):
+                # Reject forged submissions as well as native selector changes.
+                from .assignment_history import effective_link
+                known = {str(c["id"]): c for c in contracts}
+                protected = ("id", "meter_status", "exchange_prepared", "dated_contract_assignments", "assignment_events", "contract_assignment_history", "contract_reset_pending", "deferred_direction_contracts", "physical_registers", "source_transition_events")
+                if any(key in user_input and user_input[key] != old.get(key) for key in protected):
+                    errors["base"] = "assignment_locked"
+                for d in ("consumption", "feed_in"):
+                    linked = effective_link(old, d, known)
+                    key = f"{d}_contract_id"
+                    if old.get(f"{d}_entity") and linked and key in user_input and str(user_input[key] or "") != linked:
+                        errors["base"] = "assignment_locked"
+                if old.get("contract_id") and "contract_id" in user_input and str(user_input["contract_id"] or "") != str(old["contract_id"]):
+                    errors["base"] = "assignment_locked"
+                if errors:
+                    return await self._show_reader_form(step_id="meter_edit", data_schema=self._meter_edit_schema(contracts, old), errors=errors)
             if not name:
                 errors["name"] = "required"
-            if not number:
-                errors["meter_number"] = "required"
             combined = "deferred_direction_contracts" in old
             effective = {**old, **user_input}
+            from .manual_source import is_manual_source
+            if old.get("physical_registers") and number != old.get("meter_number", ""):
+                errors["meter_number"] = "topology_locked"
+            for d in ("consumption","feed_in"):
+                key=f"{d}_entity"
+                if effective.get(key)!=old.get(key) and (old.get(key) or is_manual_source(effective.get(key))):
+                    errors[key]="manual_source_transition_unsupported"
             feed_only = not combined and (set(old.get("measurement_directions") or []) == {"feed_in"} or bool(old.get("feed_in_entity") and not old.get("consumption_entity")))
             if combined:
                 # After a physical exchange the previously valid configuration
@@ -2483,7 +4552,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     if selected and str(selected) not in allowed:
                         errors[key] = "invalid_contract"
             else:
-                if contracts and not contract_id:
+                directional_selection = any(user_input.get(f"{d}_contract_id", old.get(f"{d}_contract_id")) for d in ("consumption", "feed_in"))
+                if contracts and not contract_id and not directional_selection:
                     errors["contract_id"] = "required"
                 if contract_id and not any(c.get("id") == contract_id for c in contracts):
                     errors["contract_id"] = "invalid_contract"
@@ -2500,6 +4570,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     opening_key = f"active_{direction}_start_reading"
                     try:
                         normalized_readings[opening_key] = _parse_localized_meter_reading(user_input.get(opening_key, physical[direction][1]["start_reading"]))
+                        if physical[direction][0].get("topology_exchange") and Decimal(str(normalized_readings[opening_key])) != Decimal(str(physical[direction][1]["start_reading"])):
+                            errors[opening_key] = "topology_locked"
                     except (InvalidOperation, ValueError, TypeError):
                         errors[opening_key] = "invalid_reading"
                     if not billing_anchor_on_active_segment(self.config_entry.options, old, direction):
@@ -2521,6 +4593,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             if errors:
                 return await self._show_reader_form(step_id="meter_edit", data_schema=self._meter_edit_schema(contracts, {**old, **user_input}), errors=errors)
             item = {**old, **user_input, **normalized_readings, "id": meter_id, "name": name, "meter_number": number}
+            for d in ("consumption", "feed_in"):
+                if item.get(f"{d}_entity") != old.get(f"{d}_entity") or number != old.get("meter_number", ""):
+                    item[f"{d}_source_associated_at"] = dt_util.now().isoformat()
             for direction, pair in physical.items():
                 if pair and not billing_anchor_on_active_segment(self.config_entry.options, old, direction):
                     key = f"previous_{direction}_reading"
@@ -2565,12 +4640,13 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             # A prepared exchange meter is stored but deliberately not exposed as a live logical meter.
             # The explicit flags distinguish an intentionally entered zero end reading from no manual value.
             # Editing an active meter must never change its lifecycle into a prepared exchange meter.
+            from .accounting_ownership import billing_scope_key
+            item.setdefault("billing_scope", billing_scope_key(old)[0])
             item["exchange_prepared"] = False
             item["meter_status"] = "aktiv"
             for field in ("exchange_end_consumption", "exchange_end_feed_in", "exchange_end_consumption_manual", "exchange_end_feed_in_manual"):
                 item.pop(field, None)
             # Manual baseline input is marked separately; routine-origin values become corrections.
-            from homeassistant.util import dt as dt_util
             for direction, reading_key in (("consumption", "previous_consumption_reading"), ("feed_in", "previous_feed_in_reading")):
                 if reading_key not in normalized_readings:
                     continue
@@ -2589,6 +4665,11 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             # Optional selectors are authoritative when explicitly cleared;
             # no separate "use ..." switches are needed.
             item = _apply_optional_entities(item, old, user_input)
+            from .assignment_history import normalize_edited_links
+            try:
+                item = normalize_edited_links(old, item, user_input, {str(c["id"]): c for c in contracts})
+            except (ValueError, KeyError, TypeError):
+                return await self._show_reader_form(step_id="meter_edit", data_schema=self._meter_edit_schema(contracts, old), errors={"base": "assignment_invalid_selection"})
             # After an exchange a historical direction cannot be detached by
             # clearing an optional selector in the ordinary active editor.
             for direction, pair in physical.items():
@@ -2639,6 +4720,12 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         before = deepcopy(dict(self.config_entry.options))
         if old.get("id") and next((m for m in before.get("meters", []) if m.get("id") == old["id"]), None) != old:
             return self.async_abort(reason="exchange_preview_stale")
+        from .assignment_history import validate_ordinary_assignment_update
+        proposed = {**before, "meters": [item if m.get("id") == item.get("id") else m for m in before.get("meters", [])]}
+        try:
+            validate_ordinary_assignment_update(before, proposed)
+        except (ValueError, KeyError, TypeError):
+            return await self._show_reader_form(step_id="meter_edit", data_schema=self._meter_edit_schema(before.get("contracts", []), old), errors={"base": "assignment_locked"})
         periods = deepcopy(before.get("physical_meter_periods", []))
         changes = deepcopy(item.get("meter_changes", []))
         latest = max((change for change in changes if change.get("exchange_id") and change.get("timestamp")),
@@ -2738,6 +4825,179 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         self._exchange_correction_return = "meters"
         return await self.async_step_reading_correction_success()
 
+    async def async_step_meter_assignment_select(self, user_input=None):
+        """Select an existing measured direction for an explicitly chosen operation."""
+        from .assignment_history import effective_link, assignment_proposal
+        options = self.config_entry.options
+        contracts = {str(c["id"]): c for c in options.get("contracts", [])}
+        choices = {}
+        mode = getattr(self, "_meter_assignment_mode", None)
+        if mode not in ("assignment_correct", "assignment_switch"):
+            return self.async_abort(reason="assignment_locked")
+        for meter in options.get("meters", []):
+            if not _active_meter(meter):
+                continue
+            for d in ("consumption", "feed_in"):
+                link = effective_link(meter, d, contracts)
+                if meter.get(f"{d}_entity") and link in contracts:
+                    for target in contracts:
+                        try:
+                            assignment_proposal(meter, d, target, contracts)
+                        except (ValueError, KeyError, TypeError):
+                            continue
+                        choices[f"{meter['id']}:{d}"] = (meter, d, link)
+                        break
+        if not choices:
+            return self.async_abort(reason="assignment_no_successor" if mode == "assignment_switch" else "assignment_no_target")
+        schema = vol.Schema({vol.Required("selected"): _select([{"value": k, "label": f"{m.get('name') or self._labels('Unbenannter Zähler','Unnamed meter')} · {self._labels('Verbrauch','Consumption') if d=='consumption' else self._labels('Einspeisung','Feed-in')} · {contracts[link].get('name') or self._labels('Unbenannter Vertrag','Unnamed contract')}"} for k,(m,d,link) in choices.items()])})
+        if user_input is not None:
+            selected = choices.get(user_input.get("selected"))
+            if selected is not None:
+                self._meter_assignment_old, self._meter_assignment_direction, _ = deepcopy(selected)
+                self._meter_assignment_switches = None
+                self._meter_assignment_contracts = deepcopy(contracts)
+                return await self.async_step_meter_assignment_target()
+        return self.async_show_form(step_id="meter_assignment_select", data_schema=schema, errors={"base": "assignment_invalid_selection"} if user_input is not None else {})
+
+    async def async_step_meter_assignment_target(self, user_input=None):
+        """Only compatible, different, existing contracts can be selected."""
+        from .assignment_history import assignment_proposal
+        old = getattr(self, "_meter_assignment_old", None)
+        d = getattr(self, "_meter_assignment_direction", None)
+        contracts = getattr(self, "_meter_assignment_contracts", None)
+        if not old or d not in ("consumption", "feed_in") or not contracts or getattr(self, "_meter_assignment_mode", None) not in ("assignment_correct", "assignment_switch"):
+            return self.async_abort(reason="assignment_locked")
+        choices = {}
+        for cid, contract in contracts.items():
+            try:
+                choices[cid] = assignment_proposal(old, d, cid, contracts)
+            except (ValueError, KeyError, TypeError):
+                continue
+        if not choices:
+            return self.async_abort(reason="assignment_no_successor" if self._meter_assignment_mode == "assignment_switch" else "assignment_no_target")
+        schema = vol.Schema({vol.Required("target_contract"): _select([{"value": cid, "label": contracts[cid].get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")} for cid in choices])})
+        if user_input is not None and user_input.get("target_contract") in choices:
+            target = user_input["target_contract"]
+            self._meter_assignment_item, previous = choices[target]
+            self._meter_assignment_switches = {d: (previous, target)}
+            return await self.async_step_meter_assignment_boundary()
+        return self.async_show_form(step_id="meter_assignment_target", data_schema=schema, errors={"base": "assignment_invalid_selection"} if user_input is not None else {})
+
+    async def async_step_meter_assignment_boundary(self, user_input=None):
+        """Commit a dated contract change only with explicit boundary readings."""
+        from copy import deepcopy
+        from .assignment_history import record_switch, record_correction, assignment_proposal
+        from .measurement_validation import parse_reading
+        from .meter_readings import current_reading
+        from .backup_gate import gate_for, finish_operation
+        from .exchange_recovery import exchange_lock, snapshot_entries
+        from .database import prepare_exchange_intent, finish_exchange_intent, discard_unapplied_exchange_intent
+        mode = getattr(self, "_meter_assignment_mode", None)
+        if mode not in ("assignment_correct", "assignment_switch"):
+            return self.async_abort(reason="assignment_locked")
+        old = getattr(self, "_meter_assignment_old", None)
+        switches = getattr(self, "_meter_assignment_switches", None)
+        contracts = getattr(self, "_meter_assignment_contracts", None)
+        if not old or not switches or not contracts:
+            return self.async_abort(reason="assignment_locked")
+        now = dt_util.now()
+        correction = mode == "assignment_correct"
+        step = "meter_assignment_correction" if correction else "meter_assignment_boundary"
+        fields = {}
+        errors = {}
+        if correction:
+            fields[vol.Required("confirm", default=False)] = bool
+        else:
+            for d in switches:
+                fields[vol.Required(f"assignment_{d}_date", default=now.date().isoformat())] = selector.DateSelector()
+                fields[vol.Required(f"assignment_{d}_reading")] = selector.TextSelector(selector.TextSelectorConfig())
+        if user_input is not None:
+            before = deepcopy(dict(self.config_entry.options))
+            if (next((m for m in before.get("meters", []) if m.get("id") == old["id"]), None) != old
+                    or {str(c["id"]): c for c in before.get("contracts", [])} != contracts):
+                return self.async_abort(reason="exchange_preview_stale")
+            item = deepcopy(old)
+            if len(switches) != 1:
+                return self.async_abort(reason="assignment_locked")
+            direction, (previous, target) = next(iter(switches.items()))
+            try:
+                item, verified_previous = assignment_proposal(old, direction, target, contracts)
+                if previous != verified_previous:
+                    raise ValueError("Stale source contract")
+            except (ValueError, KeyError, TypeError):
+                return self.async_abort(reason="assignment_locked")
+            # A contract change is not a physical meter correction. Keep both
+            # transaction types separate, including the unaffected direction.
+            try:
+                if correction:
+                    if user_input.get("confirm") is not True:
+                        raise ValueError("Confirmation required")
+                    from .database import load_data
+                    ledger = await async_database_job(self.hass, load_data, self.hass)
+                    ledger = {**ledger, **{key: [*ledger.get(key, []), *before.get(key, [])] for key in ("bookings", "monthly_advances", "advance_rates", "settlements")}}
+                    item, _, anchor = record_correction(old, direction, target, contracts, today=now.date(), ledger=ledger,
+                        physical_periods=[*before.get("physical_meter_periods", []), *ledger.get("physical_meter_periods", [])])
+                for d, (previous, following) in (() if correction else switches.items()):
+                    raw = user_input.get(f"assignment_{d}_reading")
+                    text = str(raw if raw is not None else "").strip().replace("\u00a0", "").replace(" ", "")
+                    if "," in text:
+                        text = text.replace(".", "").replace(",", ".")
+                    boundary = parse_reading(text)
+                    if boundary is None:
+                        errors[f"assignment_{d}_reading"] = "invalid_reading"
+                        continue
+                    observed = current_reading(self.hass.states.get(old[f"{d}_entity"]))
+                    if observed is not None and boundary > observed:
+                        errors[f"assignment_{d}_reading"] = "invalid_reading"
+                        continue
+                    item = record_switch(old, item, d, previous, following, user_input.get(f"assignment_{d}_date"), boundary, contracts, today=now.date())
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                errors["base"] = "assignment_correction_blocked" if correction else "assignment_invalid_boundary"
+            if not errors:
+                ident = str(uuid.uuid4())
+                item["assignment_events"] = [*old.get("assignment_events", []), {"id": ident, "at": now.isoformat(),
+                    "mode": mode, "changes": {d: {"before": a, "after": b, "effective_from": anchor if correction else user_input[f"assignment_{d}_date"]} for d, (a, b) in switches.items()}}]
+                after = {**before, "meters": [item if m.get("id") == old["id"] else m for m in before["meters"]],
+                         "physical_meter_periods": deepcopy(before.get("physical_meter_periods", []))}
+                try:
+                    # The existing durable write-ahead journal covers the
+                    # same two options domains as a physical exchange. Hold
+                    # backup admission across the whole commit, not only SQL.
+                    async with exchange_lock(self.hass, self.config_entry.entry_id), gate_for(self.hass).operation():
+                        if dict(self.config_entry.options) != before:
+                            return self.async_abort(reason="exchange_preview_stale")
+                        await finish_operation(self.hass.async_add_executor_job(prepare_exchange_intent, self.hass, self.config_entry.entry_id, ident, before, after, mode))
+                        if dict(self.config_entry.options) != before:
+                            await finish_operation(self.hass.async_add_executor_job(discard_unapplied_exchange_intent, self.hass, self.config_entry.entry_id, ident))
+                            return self.async_abort(reason="exchange_preview_stale")
+                        self.hass.config_entries.async_update_entry(self.config_entry, options=after)
+                        await finish_operation(self.hass.async_add_executor_job(finish_exchange_intent, self.hass, self.config_entry.entry_id, ident, snapshot_entries(self.hass)))
+                except Exception:
+                    _LOGGER.exception("VerbrauchsMonitor: contract assignment commit not verified")
+                    return self.async_abort(reason="exchange_commit_failed")
+                self._meter_assignment_mode = None
+                self._meter_assignment_switches = None
+                return await self.async_step_meter_assignment_success()
+        schema = vol.Schema(fields)
+        if user_input:
+            schema = self.add_suggested_values_to_schema(schema, user_input)
+        return self.async_show_form(step_id=step, data_schema=schema, errors=errors,
+            description_placeholders={"assignment": " · ".join([old.get("name") or self._labels("Unbekannter Zähler", "Unknown meter"), *[f"{contracts[a].get('name') or self._labels('Unbekannter Vertrag','Unknown contract')} → {contracts[b].get('name') or self._labels('Unbekannter Vertrag','Unknown contract')}" for a,b in switches.values()]])})
+
+    async def async_step_meter_assignment_correction(self, user_input=None):
+        """Separate confirmation screen for an incorrect initial link."""
+        if getattr(self, "_meter_assignment_mode", None) != "assignment_correct":
+            return self.async_abort(reason="assignment_locked")
+        return await self.async_step_meter_assignment_boundary(user_input)
+
+
+
+    async def async_step_meter_assignment_success(self, user_input=None):
+        """Acknowledge a verified durable assignment switch."""
+        if user_input is not None:
+            return await self.async_step_meters()
+        return self.async_show_form(step_id="meter_assignment_success", data_schema=vol.Schema({}))
+
     async def async_step_meter_feed_in_directions(self, user_input=None):
         """Choose zero or more compass directions for this feed-in meter."""
         if user_input is not None:
@@ -2754,6 +5014,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             meters = list(self.config_entry.options.get("meters", []))
             meter_id = str(item.get("id"))
             old = next((meter for meter in meters if str(meter.get("id")) == meter_id), {})
+            original = getattr(self, "_meter_edit_data", {})
+            if original.get("id") and old != original:
+                return self.async_abort(reason="exchange_preview_stale")
             meters = [meter for meter in meters if str(meter.get("id")) != meter_id] + [item]
             return await self._save_edited_meter(meters, old, item)
         return self.async_show_form(
@@ -2780,12 +5043,12 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if data.get("meter_status") == "tausch_vorbereitet" or data.get("exchange_prepared"):
             return vol.Schema({
                 vol.Required("name", default=data.get("name", "")): str,
-                vol.Required("meter_number", default=data.get("meter_number", "")): str,
+                vol.Optional("meter_number", default=data.get("meter_number", "")): str,
             })
         contract_options = [{"value": c["id"], "label": c.get("name", "Vertrag")} for c in sorted(contracts, key=_direction_order)]
         fields = {
             vol.Required("name", default=data.get("name", "")): str,
-            vol.Required("meter_number", default=data.get("meter_number", "")): str,
+            vol.Optional("meter_number", default=data.get("meter_number", "")): str,
             vol.Required("contract_id", default=data.get("contract_id")): _select(contract_options),
             vol.Required("consumption_entity", default=data.get("consumption_entity")): _entity(),
             vol.Required("previous_consumption_reading", default=str(data.get("previous_consumption_reading", 0)).replace(".", ",")): selector.TextSelector(selector.TextSelectorConfig()),
@@ -2795,7 +5058,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             for direction in data["contract_reset_pending"]:
                 key = f"{direction}_contract_id"
                 choices = [{"value": "", "label": self._labels("Kein Vertrag zugeordnet", "No contract assigned")}]
-                choices.extend({"value": str(c["id"]), "label": c.get("name", str(c["id"]))} for c in self._setup_contracts_for_direction(contracts, direction))
+                choices.extend({"value": str(c["id"]), "label": c.get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")} for c in self._setup_contracts_for_direction(contracts, direction))
                 fields[vol.Optional(key, default=data.get(key, ""))] = _select(choices)
         combined = "deferred_direction_contracts" in data
         if combined:
@@ -2805,11 +5068,21 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             for direction in data["deferred_direction_contracts"]:
                 key = f"{direction}_contract_id"
                 choices = [{"value": "", "label": self._labels("Kein Vertrag zugeordnet", "No contract assigned")}]
-                choices.extend({"value": str(c["id"]), "label": c.get("name", str(c["id"]))} for c in self._setup_contracts_for_direction(contracts, direction))
+                choices.extend({"value": str(c["id"]), "label": c.get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")} for c in self._setup_contracts_for_direction(contracts, direction))
                 selected = data.get(key, data["deferred_direction_contracts"].get(direction))
                 fields[vol.Optional(key, default=selected if selected in {c["value"] for c in choices} else "")] = _select(choices)
         elif set(data.get("measurement_directions") or []) == {"feed_in"} or (data.get("feed_in_entity") and not data.get("consumption_entity")):
             fields = {key: value for key, value in fields.items() if str(getattr(key, "schema", getattr(key, "name", key))) not in ("consumption_entity", "previous_consumption_reading")}
+        if data.get("id") and data.get("consumption_entity") and data.get("feed_in_entity") and not data.get("contract_reset_pending"):
+            from .assignment_history import effective_link
+            known = {str(c["id"]): c for c in contracts}
+            fields = {key: value for key, value in fields.items()
+                      if str(getattr(key, "schema", getattr(key, "name", key))) != "contract_id"}
+            for direction in ("consumption", "feed_in"):
+                choices = [{"value": "", "label": self._labels("Kein Vertrag zugeordnet", "No contract assigned")}]
+                choices.extend({"value": str(c["id"]), "label": c.get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")}
+                               for c in contracts if not contract_billing_directions(c) or direction in contract_billing_directions(c))
+                fields[vol.Optional(f"{direction}_contract_id", default=effective_link(data, direction, known) or "")] = _select(choices)
         # Do not pass None as an EntitySelector default. Optional selectors are
         # only included with a default when a real entity is currently stored.
         for key in ("consumption_power_entity", "feed_in_entity", "feed_in_power_entity"):
@@ -2865,6 +5138,25 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 else:
                     updated[marker] = validator
             fields = updated
+        # A manual direction is an internal source, not a selectable external
+        # reader. Present the current acquisition mode in the existing field;
+        # a change requires the separate, not-yet-supported transition flow.
+        from .manual_source import manual_direction
+        for direction in ("consumption", "feed_in"):
+            if manual_direction(data, direction):
+                key = f"{direction}_entity"
+                fields = {marker: (_select([{"value": data[key], "label": self._labels("Manuell", "Manual")}])
+                                   if str(getattr(marker, "schema", getattr(marker, "name", marker))) == key else validator)
+                          for marker, validator in fields.items()}
+        if data.get("id"):
+            from .assignment_history import effective_link
+            known = {str(c["id"]): c for c in contracts}
+            locked = {f"{d}_contract_id": effective_link(data, d, known) for d in ("consumption", "feed_in") if data.get(f"{d}_entity")}
+            if data.get("contract_id"):
+                locked["contract_id"] = str(data["contract_id"])
+            fields = {marker: (_select([{"value": linked, "label": known.get(linked, {}).get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")}])
+                               if (linked := locked.get(str(getattr(marker, "schema", getattr(marker, "name", marker))))) else validator)
+                      for marker, validator in fields.items()}
         return _MeterFormSchema(fields)
 
     def _current_season(self):
@@ -2987,14 +5279,195 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         return await self.async_step_forecast(user_input)
 
     async def async_step_settlement(self, user_input=None):
-        """Show settlement actions, including the guarded delete workflow."""
+        """Show the three billing management categories."""
+        self._settlement_epoch_staged = []
+        return self._settlement_action_menu()
+
+    def _settlement_action_menu(self):
         return self.async_show_menu(
             step_id="settlement",
-            menu_options=["settlement_create", "settlement_view", "settlement_delete", "automatic_settlement", "settlement_back"],
+            menu_options=["settlement_current", "historical_statements", "settlement_annual"],
         )
 
+    async def async_step_settlement_current(self, user_input=None):
+        """Create, display or delete statements using the existing workflows."""
+        return self._settlement_current_menu()
+
+    def _settlement_current_menu(self):
+        return self.async_show_menu(
+            step_id="settlement_current",
+            menu_options=["settlement_create", "settlement_view", "settlement_delete"],
+        )
+
+    async def async_step_settlement_annual(self, user_input=None):
+        """Manage and correct archived annual settlements."""
+        self._settlement_epoch_staged = []
+        return self.async_show_menu(
+            step_id="settlement_annual",
+            menu_options=["settlement_cancel", "settlement_reopen", "settlement_split", "settlement_batch", "settlement_epoch"],
+        )
+
+    def _historical_statement_contracts(self):
+        """Current and archived contracts available for recording originals."""
+        return {str(c["id"]): c for key in ("contracts", "retired_contracts")
+                for c in self.config_entry.options.get(key, []) if c.get("id")}
+
+    async def _historical_statement_records(self):
+        """Only documentary originals are managed by this subflow."""
+        from .database import load_data
+        data = await async_database_job(self.hass, load_data, self.hass)
+        return [r for r in data["settlements"] if r.get("settlement_type") == "historical"]
+
+    def _historical_statement_menu(self):
+        """Use native menu rows, not a single action dropdown.
+
+        Without contracts, previously archived originals remain manageable.
+        """
+        if self._historical_statement_contracts():
+            return self.async_show_menu(step_id="historical_statements", menu_options=[
+                "historical_statement_new", "historical_statement_manage_edit",
+                "historical_statement_manage_delete"])
+        return self.async_show_menu(step_id="historical_statements", menu_options=[
+            "historical_statement_manage_edit", "historical_statement_manage_delete"])
+
+    async def _historical_statement_after_change(self, saved=None):
+        """Return to the native menu after a successful durable write."""
+        self._settlement_historical_action = None
+        self._settlement_historical_old = None
+        try:
+            records = [saved] if saved is not None else await self._historical_statement_records()
+        except (OSError, SQLiteError, ValueError):
+            _LOGGER.error("VerbrauchsMonitor: Historisches Abrechnungsarchiv nach Änderung nicht lesbar")
+            return self._settlement_action_menu()
+        return self._historical_statement_menu() if records else self._settlement_action_menu()
+
+    async def async_step_historical_statements(self, user_input=None):
+        """Skip the action menu only when the documentary archive is empty."""
+        self._settlement_historical_old = None
+        self._settlement_historical_action = None
+        try:
+            records = await self._historical_statement_records()
+        except (OSError, SQLiteError, ValueError):
+            return self.async_abort(reason="database_error")
+        if records:
+            return self._historical_statement_menu()
+        return await self.async_step_historical_statement_new()
+
+    async def async_step_historical_statement_new(self, user_input=None):
+        """Start a new original. Never reuse the previous editor's selection."""
+        self._settlement_historical_old = None
+        self._settlement_historical_action = "new"
+        return await self.async_step_historical_statement_edit()
+
+    async def async_step_historical_statement_manage_edit(self, user_input=None):
+        """Native menu route for modifying a stored original."""
+        self._settlement_historical_old = None
+        self._settlement_historical_action = "edit"
+        return await self.async_step_historical_statement_select()
+
+    async def async_step_historical_statement_manage_delete(self, user_input=None):
+        """Native menu route for deleting one explicitly selected original."""
+        self._settlement_historical_old = None
+        self._settlement_historical_action = "delete"
+        return await self.async_step_historical_statement_select()
+
+    async def async_step_historical_statement_select(self, user_input=None):
+        try:
+            records = await self._historical_statement_records()
+        except (OSError, SQLiteError, ValueError):
+            return self.async_abort(reason="database_error")
+        if not records:
+            return self.async_abort(reason="no_settlements")
+        action = getattr(self, "_settlement_historical_action", None)
+        if action not in {"edit", "delete"}:
+            return self._historical_statement_menu()
+        chosen = next((r for r in records if r.get("id") and
+                       str(r["id"]) == str((user_input or {}).get("settlement_id"))), None)
+        if chosen:
+            self._settlement_historical_old = chosen
+            if action == "delete":
+                return await self.async_step_historical_statement_delete()
+            return await self.async_step_historical_statement_modify()
+        return self.async_show_form(step_id="historical_statement_select", data_schema=vol.Schema({
+            vol.Required("settlement_id"): _select(self._archived_settlement_choices(records, placeholder=False))
+        }), errors={"base": "select_settlement"} if user_input is not None else {},
+            description_placeholders={"vm_require_settlement": "yes"})
+
+    async def async_step_historical_statement_edit(self, user_input=None):
+        """New-original editor; submissions cannot accidentally edit an older record."""
+        if getattr(self, "_settlement_historical_action", None) != "new":
+            return await self.async_step_historical_statements()
+        return await self._historical_statement_form(user_input, old=None)
+
+    async def async_step_historical_statement_modify(self, user_input=None):
+        """Edit the explicitly selected original, retaining its immutable evidence."""
+        old = getattr(self, "_settlement_historical_old", None)
+        if not old or getattr(self, "_settlement_historical_action", None) != "edit":
+            return await self.async_step_historical_statements()
+        return await self._historical_statement_form(user_input, old=old)
+
+    async def _historical_statement_form(self, user_input, *, old):
+        from .historical_statement import FIELDS
+        from .database import save_historical_statement
+        step_id = "historical_statement_modify" if old else "historical_statement_edit"
+        previous = old or {}
+        contracts = self._historical_statement_contracts()
+        if previous.get("contract_id") and previous.get("contract_snapshot"):
+            # A later master-data change must not silently replace the archived
+            # original's contract evidence when other invoice fields are edited.
+            contracts[str(previous["contract_id"])] = previous["contract_snapshot"]
+        if not contracts:
+            return self.async_abort(reason="no_contracts")
+        defaults = {**previous, **previous.get("historical_values", {}), **(user_input or {})}
+        fields = {}
+        def marker(key, required=False):
+            value = defaults.get(key)
+            cls = vol.Required if required else vol.Optional
+            return cls(key, default=value) if value not in (None, "") else cls(key)
+        fields[marker("contract_id", True)] = _select([
+            {"value": cid, "label": c.get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")}
+            for cid, c in contracts.items()])
+        for key in ("period_start", "period_end"):
+            fields[marker(key, True)] = selector.DateSelector(selector.DateSelectorConfig())
+        for key, _, _, unit in FIELDS:
+            fields[marker(key)] = selector.DateSelector(selector.DateSelectorConfig()) if unit == "date" else str
+        errors = {}
+        if user_input is not None:
+            try:
+                # Missing optional fields preserve existing evidence; an explicit
+                # empty value clears it. Zero is a valid original amount.
+                raw = {**previous.get("historical_values", {}), **user_input}
+                values = {key: (format(_parse_localized_decimal(raw[key]), "f") if unit not in ("text", "date") else raw[key])
+                          for key, _, _, unit in FIELDS if raw.get(key) not in (None, "")}
+                saved = await async_database_job(self.hass, partial(save_historical_statement, expected=old),
+                    self.hass, contracts[str(user_input["contract_id"])], user_input["period_start"],
+                    user_input["period_end"], values)
+                return await self._historical_statement_after_change(saved)
+            except (ValueError, TypeError, KeyError, ArithmeticError, OSError, SQLiteError):
+                errors["base"] = "historical_statement_invalid"
+        return self.async_show_form(step_id=step_id, data_schema=_BillingFormSchema(fields), errors=errors)
+
+    async def async_step_historical_statement_delete(self, user_input=None):
+        from .database import delete_settlements
+        old = getattr(self, "_settlement_historical_old", None)
+        if not old or getattr(self, "_settlement_historical_action", None) != "delete":
+            return await self._historical_statement_after_change()
+        errors = {}
+        if user_input is not None:
+            try:
+                if user_input.get("confirm") is not True:
+                    raise ValueError("Not confirmed")
+                await async_database_job(self.hass, partial(delete_settlements, expected=old), self.hass, [old["id"]])
+                return await self._historical_statement_after_change()
+            except (ValueError, OSError, SQLiteError):
+                errors["base"] = "historical_statement_invalid"
+        return self.async_show_form(step_id="historical_statement_delete",
+            data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+            description_placeholders={"statement": self._archived_settlement_choices([old], placeholder=False)[0]["label"]},
+            errors=errors)
+
     async def async_step_automatic_settlement(self, user_input=None):
-        """Read-only explanation of bounded automatic period closing."""
+        """Read-only explanation of automatic period closing and pending recovery."""
         if user_input is not None:
             return await self.async_step_settlement()
         return self.async_show_form(step_id="automatic_settlement", data_schema=vol.Schema({}))
@@ -3003,15 +5476,26 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         """Return from settlement actions to the main management menu."""
         return await self.async_step_init()
 
+    def _settlement_contract_choices(self):
+        """Retired contract master data remain available to reports, not assignment selectors."""
+        options = self.config_entry.options
+        from .assignment_history import has_historical_assignment
+        active = {str(c["id"]): c for c in options.get("contracts", []) if c.get("id")}
+        archived = {str(c["id"]): c for c in options.get("retired_contracts", [])
+                    if c.get("id") and has_historical_assignment(options, str(c["id"]))}
+        return list({**archived, **active}.values())
+
     async def async_step_settlement_create(self, user_input=None):
         """Step 1: select the contract for the new settlement."""
-        contracts = list(self.config_entry.options.get("contracts", []))
+        contracts = self._settlement_contract_choices()
         if not contracts:
             return self.async_abort(reason="no_contracts")
+        active_ids = {str(c.get("id")) for c in self.config_entry.options.get("contracts", [])}
         choices = [
             {
                 "value": str(contract.get("id")),
-                "label": str(contract.get("name") or contract.get("contract_number") or contract.get("id")),
+                "label": str(contract.get("name") or contract.get("contract_number") or self._labels("Unbekannter Vertrag", "Unknown contract"))
+                         + (self._labels(" (archiviert)", " (archived)") if str(contract.get("id")) not in active_ids else ""),
             }
             for contract in sorted(contracts, key=_direction_order) if contract.get("id")
         ]
@@ -3036,21 +5520,29 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 errors={"base": "contract_not_found"},
             )
         self._settlement_contract_id = contract_id
+        self._settlement_reopened_periods = {}
         return await self.async_step_settlement_create_period()
 
     def _settlement_context(self):
         """Resolve the selected contract and periods using Home Assistant local time."""
         contract = next(
-            (item for item in self.config_entry.options.get("contracts", [])
+            (item for item in self._settlement_contract_choices()
              if str(item.get("id")) == getattr(self, "_settlement_contract_id", None)),
             None,
         )
         today = dt_util.now().date()
         try:
             periods = settlement_periods(contract, today) if contract else {}
+            if contract:
+                from .settlement import historical_settlement_periods
+                for older in historical_settlement_periods(contract, today)[1:]:
+                    periods[f"annual:{older[0].isoformat()}"] = older
+            for key, period in getattr(self, '_settlement_reopened_periods', {}).items():
+                if period not in periods.values():
+                    periods[key] = period
             if "interim" in periods:
-                start, _ = periods["interim"]
-                periods["interim"] = (start, today)
+                start, end = periods["interim"]
+                periods["interim"] = (start, min(today, end))
         except (ValueError, TypeError, OverflowError):
             periods = {}
         return contract, today, periods
@@ -3067,13 +5559,24 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         contract, _, periods = self._settlement_context()
         if contract is None:
             return await self.async_step_settlement_create()
+        from .database import load_data
+        from .settlement_lifecycle import lifecycle_state, period_key
+        try:
+            data = await async_database_job(self.hass, load_data, self.hass)
+            self._settlement_reopened_periods = {f"annual:reopened:{row['id']}": period_key(row)[1:]
+                for row in data.get('settlements', []) if str(row.get('contract_id')) == str(contract['id']) and lifecycle_state(row) == 'reopened'}
+            _, _, periods = self._settlement_context()
+        except (OSError, SQLiteError, ValueError, KeyError, TypeError):
+            _LOGGER.exception('Could not read reopened settlement periods')
+            self._settlement_reopened_periods = {}
+            _, _, periods = self._settlement_context()
 
         annual = self._labels("Jahresabrechnung", "Annual settlement")
         interim = self._labels("Zwischenabrechnung", "Interim settlement")
         labels = {"annual": annual, "interim": interim}
         choices = [
-            {"value": kind, "label": f"{labels[kind]} ({self._settlement_period_label(*periods[kind])})"}
-            for kind in ("annual", "interim") if kind in periods
+            {"value": key, "label": f"{labels[key.split(':')[0]]} ({self._settlement_period_label(*periods[key])})"}
+            for key in ("annual", "interim", *(key for key in periods if key.startswith("annual:"))) if key in periods
         ]
         schema = vol.Schema({
             vol.Required("settlement_type"): selector.SelectSelector(
@@ -3082,7 +5585,8 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         })
         kind = (user_input or {}).get("settlement_type")
         if kind in periods:
-            self._settlement_type = kind
+            self._settlement_period_key = kind
+            self._settlement_type = kind.split(":")[0]
             self._settlement_period = periods[kind]
             return await self.async_step_settlement_create_confirm()
         return self.async_show_form(
@@ -3103,24 +5607,25 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             return await self.async_step_settlement_create_period()
         contract, today, periods = self._settlement_context()
         kind = getattr(self, "_settlement_type", None)
-        if kind not in periods or periods[kind] != getattr(self, "_settlement_period", None):
+        key = getattr(self, "_settlement_period_key", kind)
+        if key not in periods or periods[key] != getattr(self, "_settlement_period", None):
             return await self.async_step_settlement_create_period()
 
-        start, period_end = periods[kind]
+        start, period_end = periods[key]
         end = period_end
         schema = {}
         step_id = "settlement_create_confirm"
         if kind == "interim":
             step_id = "settlement_create_interim"
-            end = today
-            schema[vol.Required("period_end", default=today.isoformat())] = selector.DateSelector()
+            end = period_end
+            schema[vol.Required("period_end", default=period_end.isoformat())] = selector.DateSelector()
 
         errors = {}
         if user_input is not None:
             if kind == "interim":
                 try:
                     end = date.fromisoformat(str(user_input.get("period_end", "")))
-                    if not start <= end <= today:
+                    if not start <= end <= period_end:
                         raise ValueError("Invalid cutoff")
                 except ValueError:
                     errors["base"] = "invalid_period"
@@ -3131,21 +5636,145 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     snapshot = settlement_sources(
                         contract, options, data, kind, start, end,
                     )
-                    from copy import deepcopy
-                    self._pending_settlement = deepcopy(snapshot)
-                    self._vm_completed_settlement_id = None
-                    self._settlement_meter_index = 0
-                    self._settlement_reading_drafts = {}
-                    self._settlement_show_live = kind == "interim" and end == today
+                    self._settlement_initialize_readings(snapshot, data, kind, start, end, today)
                     return await self.async_step_settlement_readings()
-                except (OSError, SQLiteError, ValueError):
+                except (ValueError, KeyError, TypeError, ArithmeticError) as err:
+                    _LOGGER.warning("VerbrauchsMonitor: Abrechnung nicht möglich (Vertrag=%s, Zeitraum=%s–%s): %s: %s", self._settlement_contract_id, start, end, type(err).__name__, err)
+                    errors["base"] = str(err) if str(err) == "settlement_unresolved_payment" else "settlement_invalid_sources"
+                except (OSError, SQLiteError):
                     _LOGGER.exception("Could not load settlement source data")
                     errors["base"] = "database_error"
 
         return self.async_show_form(
             step_id=step_id, data_schema=vol.Schema(schema), errors=errors,
-            description_placeholders={"period": self._settlement_period_label(start, period_end)},
+            description_placeholders={"period": self._settlement_period_label(start, period_end),
+                                      "vm_billing_preview_start": start.isoformat()},
         )
+
+    def _settlement_initialize_readings(self, snapshot, data, kind, start, end, today):
+        """Keep already closed meters out of subsequent annual selection pages."""
+        from copy import deepcopy
+        from .settlement_lifecycle import lifecycle_state, overlaps
+        from .settlement_report import settlement_physical_pages
+        from .physical_settlement import units, choose_units, unit_key, validate_record, compare_proofs
+        pages = settlement_physical_pages(snapshot)
+        physical_units = None
+        identity_version = 2
+        if ('assignment_windows_snapshot' not in snapshot or snapshot.get('physical_window_policy_version') == 1) and any(page['segment'] is not None for page in pages):
+            try:
+                physical_units, identity_version = choose_units(pages)
+            except ValueError:
+                pass  # Only logical-chain selection is safe without device identity.
+        self._settlement_prior_physical_proofs = {}
+        self._settlement_replacement_id = None
+        locked = set()
+        if kind == 'annual':
+            existing = [row for row in data.get('settlements', [])
+                        if overlaps(row, snapshot['contract_id'], start, end)
+                        and lifecycle_state(row) != 'superseded']
+            reopened = [row for row in existing if lifecycle_state(row) == 'reopened'
+                        and row['period_start'] == start.isoformat() and row['period_end'] == end.isoformat()]
+            if len(reopened) > 1:
+                raise ValueError('settlement_lifecycle_invalid')
+            scoped = [row for row in existing if row.get('annual_scope_snapshot')]
+            if scoped and scoped[0]['annual_scope_snapshot'].get('version') == 2:
+                identity_version = scoped[0]['annual_scope_snapshot'].get('identity_version', 1)
+                physical_units = units(pages, identity_version)
+                if physical_units != scoped[0]['annual_scope_snapshot'].get('units'):
+                    raise ValueError('settlement_selection_shared')
+                for row in scoped:
+                    if row in reopened:
+                        continue
+                    _, proof = validate_record(row)
+                    compare_proofs(self._settlement_prior_physical_proofs, proof)
+                    for mid, dirs in proof.items():
+                        self._settlement_prior_physical_proofs.setdefault(mid, {}).update(dirs)
+            elif existing:
+                physical_units = None
+            if reopened:
+                self._settlement_replacement_id = reopened[0]['id']
+                if reopened[0].get('physical_selection_snapshot'):
+                    locked = set(physical_units) - set(reopened[0]['physical_selection_snapshot']['selected'])
+                elif reopened[0].get('annual_scope_snapshot'):
+                    locked = set(snapshot['meter_directions_snapshot']) - set(reopened[0]['meter_directions_snapshot'])
+            elif any(row.get('annual_scope_snapshot') for row in existing):
+                from .annual_selection import coverage
+                _, covered, full = coverage(existing)
+                from .annual_selection import pairs
+                expected = ({(k,d) for k,v in physical_units.items() for d in v['segments']} if physical_units is not None else pairs(snapshot['meter_directions_snapshot']))
+                if full != expected:
+                    raise ValueError('settlement_selection_shared')
+                locked = {mid for mid, _ in covered}
+        self._settlement_physical_units = physical_units
+        self._settlement_physical_identity_version = identity_version
+        self._pending_settlement = deepcopy(snapshot)
+        self._vm_completed_settlement_id = None
+        self._settlement_locked = locked
+        self._settlement_skipped = set(locked)
+        self._settlement_reading_drafts = {}
+        self._settlement_show_live = kind == 'interim' and end == today
+        pages = settlement_physical_pages(snapshot)
+        if physical_units is not None:
+            identifiers = [unit_key(page, identity_version) for page in pages]
+        elif 'assignment_windows_snapshot' in snapshot or any(page['segment'] is not None for page in pages):
+            identifiers = [page['meter_id'] for page in pages]
+        else:
+            identifiers = list(dict.fromkeys(page['meter_id'] for page in pages))
+        first = next((i for i, mid in enumerate(identifiers) if mid not in locked), None)
+        if first is None:
+            raise ValueError('multiple_finalized_archives')
+        self._settlement_meter_index = first
+
+    def _settlement_can_skip(self, snapshot):
+        """A reopened annual record must retain precisely its original scope."""
+        units = getattr(self, '_settlement_physical_units', None)
+        return (not getattr(self, '_settlement_replacement_id', None)
+                and snapshot.get('billing_policy_version', 1) >= 2
+                and len(set(units if units is not None else snapshot['meter_directions_snapshot']) - getattr(self, '_settlement_locked', set())) > 1)
+
+    async def _settlement_commit_archive(self, record, contract):
+        """Archive first; advance selected annual anchors only after durable commit.
+
+        The automatic settlement worker can recover the same selected anchors
+        after a crash between SQLite commit and the options projection.
+        """
+        from .database import create_settlement
+        from copy import deepcopy
+        options = deepcopy(dict(self.config_entry.options))
+        replacement = getattr(self, '_settlement_replacement_id', None)
+        scoped = bool(record.get('annual_scope_snapshot'))
+        new_options = None
+        physical = bool(record.get('physical_selection_snapshot'))
+        if scoped and replacement is None:
+            from .automatic_settlement import next_options
+            from datetime import timedelta
+            expiry = contract.get('contract_end')
+            if not expiry or str(expiry)[:10] > record['period_end']:
+                new_options = options if physical else next_options(options, contract, record,
+                    date.fromisoformat(record['period_end']) + timedelta(days=1))
+        if scoped or physical or replacement is not None:
+            archive = await async_database_job(self.hass, partial(create_settlement, replacement_id=replacement),
+                                               self.hass, record, options if scoped or physical else None)
+        else:
+            archive = await async_database_job(self.hass, create_settlement, self.hass, record)
+        if new_options is not None and dict(self.config_entry.options) == options:
+            # Once the last selected scope is closed, apply the common tariff
+            # carry-forward immediately, not only on a later automatic run.
+            # A committed archive is authoritative if recovery is interrupted.
+            try:
+                from .automatic_settlement import baseline_archive
+                from .database import load_data
+                latest = await async_database_job(self.hass, load_data, self.hass)
+                proof = baseline_archive(latest, record['contract_id'],
+                                         (date.fromisoformat(record['period_start']), date.fromisoformat(record['period_end'])))
+                if proof and (physical or proof.get('partial_annual_complete')):
+                    new_options = next_options(options, contract, proof,
+                                               date.fromisoformat(record['period_end']) + timedelta(days=1))
+                if dict(self.config_entry.options) == options and new_options != options:
+                    self.hass.config_entries.async_update_entry(self.config_entry, options=new_options)
+            except (ValueError, KeyError, TypeError, ArithmeticError, OSError, SQLiteError):
+                _LOGGER.warning('VerbrauchsMonitor: Abrechnung gespeichert; Fortschreibung der Zählerreferenzen benötigt Wiederherstellung.', exc_info=True)
+        return archive
 
     async def async_step_settlement_create_interim(self, user_input=None):
         """Dispatch the interim confirmation form to the shared save step."""
@@ -3160,82 +5789,199 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         except (ValueError, TypeError, KeyError):
             return ""
 
+    @staticmethod
+    def _settlement_accounting_cutoff(snapshot):
+        """Freeze the same financial clock as the live card, only for today's interim statement."""
+        now = dt_util.now()
+        if snapshot.get("settlement_type") == "interim" and snapshot["period_end"] == now.date().isoformat():
+            from .pricing import accounting_cutoff_fields
+            return {**snapshot, **accounting_cutoff_fields(now)}
+        return snapshot
+
     def _settlement_live_reading(self, meter, direction):
         """Read the associated cumulative energy entity and convert it to kWh."""
         from .meter_readings import current_reading
         entity_id = meter.get(f"{direction}_entity")
-        state = self.hass.states.get(entity_id) if entity_id else None
+        from .manual_source import measurement_state, observation_time, is_manual_source
+        state = measurement_state(self.hass, entity_id)
+        if is_manual_source(entity_id):
+            stamp = observation_time(state)
+            if stamp is None or stamp.astimezone(dt_util.now().tzinfo).date() != dt_util.now().date():
+                return ""
         value = current_reading(state)
         return format(value, "f") if value is not None else ""
+
+    async def _settlement_journal_reading(self,meter,direction,day,*,closing=False):
+        """Use exact stored observations; leave missing historical boundaries blank."""
+        from .manual_source import journal_boundary
+        from datetime import datetime,time,timedelta
+        cutoff=datetime.combine(date.fromisoformat(str(day)[:10])+timedelta(days=int(closing)),time.min,tzinfo=dt_util.now().tzinfo)
+        try:
+            row,_=await async_database_job(self.hass,lambda: journal_boundary(self.hass,meter,direction,cutoff,historical=True))
+            return row["value"] if row else ""
+        except (ValueError,TypeError,OSError,SQLiteError) as err:
+            _LOGGER.warning("VerbrauchsMonitor: Historischer Zählerstand nicht verfügbar: %s",err)
+            return ""
+
+    def _settlement_history_notice(self, snapshot):
+        """Warn before creating an interim statement with incomplete measurement evidence."""
+        if not snapshot.get("contract_only_bookings_snapshot"):
+            return ""
+        return self._labels(
+            " Historische Vertragsbuchungen ohne eindeutige Zählerzuordnung werden separat angezeigt, aber nicht in den Saldo eingerechnet. Die Zwischenabrechnung bleibt vorläufig, bis die Zuordnung geklärt ist.",
+            " Historical contract bookings without verified meter allocation are listed separately, but not included in the balance. The interim statement remains provisional until allocation is resolved.")
 
     def _settlement_format_reading(self, value):
         """Format editable numeric readings without grouping separators."""
         return self._labels(str(value).replace(".", ","), str(value))
 
+    async def _settlement_proven_epoch_line(self, snapshot, meter_id, direction, segment_id=None):
+        """Allow a falling draft only when documented evidence covers its register.
+
+        The final calculation and locked archive commit independently validate
+        the exact readings and the full set of frozen register events.
+        """
+        from .operational_epochs import freeze_archive_register_evidence
+        from .register_epochs import PROOF
+        try:
+            frozen = await async_database_job(self.hass, partial(freeze_archive_register_evidence, as_of=dt_util.now()), self.hass, self._settlement_accounting_cutoff(snapshot), self.config_entry.options.get('meters', []))
+            return any(str(e['meter_id']) == str(meter_id) and e['direction'] == direction
+                       and (segment_id is None or str(e['segment_id']) == str(segment_id))
+                       for e in frozen.get(PROOF, {}).get('events', []))
+        except (ValueError, KeyError, TypeError, ArithmeticError, OSError, SQLiteError):
+            return False
+
     async def _async_settlement_physical_readings(self, pages, user_input=None):
         """Review each physical segment; keep edits private to this report."""
         from .database import create_settlement, load_data
         from .measurement_validation import parse_reading
-        from .settlement_report import calculate_settlement, settlement_physical_inputs
+        from .settlement_report import calculate_settlement, settlement_physical_inputs, assignment_window_snapshots
         snapshot = self._pending_settlement
         index = self._settlement_meter_index
         page = pages[index]
         drafts = self._settlement_reading_drafts
+        from .physical_settlement import unit_key, prepare_source, record as physical_record, prior_page_values
+        universe = getattr(self, '_settlement_physical_units', None)
+        identity_version = getattr(self, '_settlement_physical_identity_version', 2)
+        key_for = (lambda p: unit_key(p, identity_version)) if universe is not None else lambda p: p['meter_id']
         direction = page["direction"]
-        meter = next(m for m in snapshot["meters_snapshot"] if str(m["id"]) == page["meter_id"])
+        source = assignment_window_snapshots(snapshot)[page["window_index"]] if "window_index" in page else snapshot
+        meter = next(m for m in source["meters_snapshot"] if str(m["id"]) == page["meter_id"])
         segment = page["segment"]
-        live = self._settlement_show_live and page["last"]
+        def is_live(p):
+            return self._settlement_show_live and p["last"] and not p.get("assignment_closed") and p.get("window_end", snapshot["period_end"]) == snapshot["period_end"]
+        live = is_live(page)
         close_role = "current" if live else "closing"
-        last = index == len(pages)-1
+        last = not any(key_for(p) not in getattr(self, "_settlement_locked", set()) for p in pages[index+1:])
         step_id = "settlement_readings" if last else "settlement_readings_next"
         boundaries = page["boundaries"]
         def values(form, p):
             d = p["direction"]
-            role = "current" if self._settlement_show_live and p["last"] else "closing"
+            role = "current" if is_live(p) else "closing"
             return [form.get(f"{d}_opening", ""), *(
                 str(form.get(f"{d}_changes", "")).split(";") if p["boundaries"] else []),
                 form.get(f"{d}_{role}", "")]
+        async def suggested_values(p):
+            d = p['direction']
+            src = assignment_window_snapshots(snapshot)[p['window_index']] if 'window_index' in p else snapshot
+            m = next(m for m in src['meters_snapshot'] if str(m['id']) == p['meter_id'])
+            seg = p['segment']
+            role = 'current' if is_live(p) else 'closing'
+            previous = prior_page_values(p, getattr(self, '_settlement_prior_physical_proofs', {}))
+            if previous is not None:
+                return {d+'_opening': previous[0], d+'_'+role: previous[-1], **({d+'_changes': '; '.join(previous[1:-1])} if p['boundaries'] else {})}
+            result = {
+                d+'_opening': p.get('fixed_opening') if p.get('fixed_opening') is not None else (self._settlement_opening_reading(src,m,d) if p['first'] else seg.get('start_reading','')),
+                d+'_'+role: p.get('fixed_closing') if p.get('fixed_closing') is not None else (self._settlement_live_reading(m,d) if is_live(p) else (seg.get('end_reading','') if not p['last'] else await self._settlement_journal_reading(m,d,p.get('window_end',snapshot['period_end']),closing=True))),
+            }
+            if p['boundaries']:
+                history = {str(item.get('period_start')):item.get('value') for item in m.get(f'{d}_baseline_history',[])}
+                result[d+'_changes'] = '; '.join([str(history.get(day) if history.get(day) not in (None,'') else await self._settlement_journal_reading(m,d,day)) for day in p['boundaries']])
+            return result
         if user_input and user_input.get("back"):
             if any(k != "back" for k in user_input):
                 drafts[index] = dict(user_input)
-            if index:
-                self._settlement_meter_index -= 1
+            previous = next((i for i in range(index-1, -1, -1)
+                             if key_for(pages[i]) not in getattr(self, '_settlement_locked', set())), None)
+            if previous is not None:
+                self._settlement_meter_index = previous
                 return await self.async_step_settlement_readings()
             return await self.async_step_settlement_create_confirm()
         errors = {}
-        if user_input is not None:
+        skipped = set(getattr(self, '_settlement_skipped', set()))
+        skipping = bool(user_input and user_input.get('vm_navigation') == 'skip_meter')
+        if skipping and user_input.get('draft', {}).get('vm_position', str(index+1)) != str(index+1):
+            return await self.async_step_settlement_readings()
+        if skipping:
+            if not self._settlement_can_skip(snapshot):
+                errors['base'] = 'settlement_selection_annual'
+            else:
+                skipped.add(key_for(page))
+        if user_input is not None and not skipping:
+            skipped.discard(key_for(page))
             drafts[index] = dict(user_input)
             parsed = [parse_reading(str(v).strip().replace(",", ".")) for v in values(user_input, page)]
             for role, value in (("opening", parsed[0]), (close_role, parsed[-1])):
                 if value is None:
                     errors[f"{direction}_{role}"] = "settlement_reading_required"
+            for role, value, fixed in (("opening", parsed[0], page.get("fixed_opening")), (close_role, parsed[-1], page.get("fixed_closing"))):
+                if fixed is not None and value != parse_reading(fixed):
+                    errors[f"{direction}_{role}"] = "assignment_invalid_boundary"
             if boundaries and (len(parsed) != len(boundaries)+2 or None in parsed[1:-1]):
                 errors[f"{direction}_changes"] = "settlement_tariff_readings_required"
-            if not errors and any(a > b for a,b in zip(parsed,parsed[1:])):
+            if (not errors and any(a > b for a,b in zip(parsed,parsed[1:]))
+                    and not await self._settlement_proven_epoch_line(snapshot, page["meter_id"], direction, segment.get("id") if segment else None)):
                 errors[f"{direction}_{close_role}"] = "settlement_reading_decreased"
-            if not errors and not last:
-                self._settlement_meter_index += 1
+        if user_input is not None and not errors:
+            following = next((i for i in range(index+1, len(pages)) if key_for(pages[i]) not in skipped), None)
+            if following is not None:
+                self._settlement_skipped = skipped
+                self._settlement_meter_index = following
                 return await self.async_step_settlement_readings()
+            try:
+                from .settlement_selection import selected_pages
+                physical_selection = universe is not None and bool(skipped)
+                if physical_selection:
+                    chosen_units = set(universe) - skipped
+                    if not chosen_units:
+                        raise ValueError('settlement_selection_empty')
+                    selected = prepare_source(snapshot, universe, chosen_units)
+                    # Preserve original indices for drafts, but remap window indices
+                    # to the filtered source before building its reading rows.
+                    _, chosen = selected_pages(snapshot, pages, set(snapshot['meter_directions_snapshot']) - set(selected['meter_directions_snapshot']))
+                else:
+                    selected, chosen = selected_pages(snapshot, pages, skipped)
+            except ValueError as err:
+                errors['base'] = str(err)
             if not errors:
                 try:
                     data = await async_database_job(self.hass, load_data, self.hass)
                     contract, _, periods = self._settlement_context()
                     kind = snapshot["settlement_type"]
-                    if not contract or periods.get(kind) != self._settlement_period:
+                    if not contract or periods.get(getattr(self, "_settlement_period_key", kind)) != self._settlement_period:
                         return await self.async_step_settlement_create()
                     fresh = settlement_sources(contract, self.config_entry.options, data, kind,
                         date.fromisoformat(snapshot["period_start"]), date.fromisoformat(snapshot["period_end"]))
                     if fresh != snapshot:
-                        self._pending_settlement = fresh
-                        self._settlement_meter_index = 0
-                        self._settlement_reading_drafts = {}
+                        self._settlement_initialize_readings(fresh, data, kind,
+                            date.fromisoformat(fresh['period_start']), date.fromisoformat(fresh['period_end']), dt_util.now().date())
                         return await self.async_step_settlement_readings()
-                    frozen, readings = settlement_physical_inputs(snapshot, pages, [values(drafts[i], p) for i,p in enumerate(pages)])
-                    result = await self.hass.async_add_executor_job(calculate_settlement, frozen, readings)
-                    archive = await async_database_job(self.hass, create_settlement, self.hass,
-                        {**frozen, "result_snapshot": result, "status": "finalized", "created_at": dt_util.now().isoformat()})
-                except ValueError:
-                    errors["base"] = "settlement_invalid_sources"
+                    supplied = [values(await suggested_values(pages[i]) if physical_selection and key_for(p) in skipped else drafts[i], p) for i,p in chosen]
+                    from .operational_epochs import freeze_archive_register_evidence
+                    selected = self._settlement_accounting_cutoff(selected)
+                    selected = await async_database_job(self.hass, partial(freeze_archive_register_evidence, as_of=dt_util.now()), self.hass, selected, self.config_entry.options.get('meters', []))
+                    frozen, readings = settlement_physical_inputs(selected, [p for _, p in chosen], supplied)
+                    frozen = await async_database_job(self.hass, partial(freeze_archive_register_evidence, as_of=dt_util.now()), self.hass, frozen, self.config_entry.options.get('meters', []))
+                    if physical_selection:
+                        record = await self.hass.async_add_executor_job(physical_record, snapshot, frozen, readings, universe, chosen_units, identity_version)
+                    else:
+                        result = await self.hass.async_add_executor_job(calculate_settlement, frozen, readings)
+                        record = {**frozen, 'result_snapshot': result}
+                    record.update(status='finalized', created_at=dt_util.now().isoformat())
+                    archive = await self._settlement_commit_archive(record, contract)
+                except (ValueError, KeyError, TypeError, ArithmeticError) as err:
+                    _LOGGER.warning("VerbrauchsMonitor: Abrechnung nicht möglich (Vertrag=%s, Zeitraum=%s–%s): %s: %s", snapshot.get("contract_id"), snapshot.get("period_start"), snapshot.get("period_end"), type(err).__name__, err)
+                    errors["base"] = str(err) if str(err) in ("settlement_physical_payment_unallocated", "settlement_physical_scope_unsupported", "settlement_selection_shared", "settlement_unresolved_payment") else "settlement_invalid_sources"
                 except (OSError, SQLiteError):
                     _LOGGER.exception("Could not save final settlement")
                     errors["base"] = "database_error"
@@ -3245,17 +5991,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 else:
                     self._pending_settlement = None
                     return self._settlement_created(archive)
-        defaults = {
-            "opening": self._settlement_opening_reading(snapshot, meter, direction) if page["first"] else segment.get("start_reading", ""),
-            close_role: self._settlement_live_reading(meter, direction) if live else (
-                segment.get("end_reading", "") if not page["last"] else ""),
-        }
-        if boundaries:
-            history = {str(item.get("period_start")): item.get("value") for item in meter.get(f"{direction}_baseline_history", [])}
-            defaults["changes"] = "; ".join(str(history.get(day, "")) for day in boundaries)
+        defaults = await suggested_values(page)
         fields = {}
-        for role, suggested in defaults.items():
-            key = f"{direction}_{role}"
+        for key, suggested in defaults.items():
             default = drafts.get(index, {}).get(key, self._settlement_format_reading(suggested if suggested is not None else ""))
             fields[vol.Optional(key, default=default) if default != "" else vol.Optional(key)] = selector.TextSelector(selector.TextSelectorConfig())
         pattern = self._labels("%d.%m.%Y", "%Y-%m-%d")
@@ -3264,12 +6002,16 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if segment:
             status = self._labels("Ausgetauschter Zähler", "Replaced meter") if not page["last"] or segment.get("removed_at") else self._labels("Aktiver Zähler", "Active meter")
             name += f" · {self._labels('Zählernummer', 'Meter number')}: {segment.get('physical_meter_number') or '–'} · {status}"
+            if identity_version == 3 and not segment.get('physical_installation_id'):
+                name += " · " + self._labels("Registerabschnitt (Gerätezuordnung nicht belegt)",
+                                             "Register segment (physical device not verified)")
         changes = ", ".join(fmt(day) for day in boundaries)
         return self.async_show_form(step_id=step_id, data_schema=vol.Schema(fields), errors=errors,
             description_placeholders={"meter": name, "position": str(index+1), "total": str(len(pages)),
                 "start": fmt(page["start"]), "end": fmt(page["end"]),
+                "vm_skip_meter": "yes" if self._settlement_can_skip(snapshot) else "no",
                 "changes": self._labels(f" Tarifwechsel am {changes}. Stände mit Strichpunkten trennen.",
-                    f" Tariff changes on {changes}. Separate readings with semicolons.") if changes else ""})
+                    f" Tariff changes on {changes}. Separate readings with semicolons.") + self._settlement_history_notice(snapshot) if changes else self._settlement_history_notice(snapshot)})
 
     async def async_step_settlement_readings_next(self, user_input=None):
         """Advance through meters without finalizing the settlement."""
@@ -3288,7 +6030,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 completed_id = getattr(self, "_vm_completed_settlement_id", None)
                 if completed_id is not None:
                     return self._settlement_completion_menu(completed_id)
-                return await self.async_step_settlement()
+                return await self.async_step_settlement_current()
             return await self._settlement_readings_impl(user_input)
 
     async def _settlement_readings_impl(self, user_input=None):
@@ -3300,9 +6042,10 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         snapshot = self._pending_settlement
         try:
             pages = settlement_physical_pages(snapshot)
-        except ValueError:
+        except (ValueError, KeyError, TypeError, ArithmeticError) as err:
+            _LOGGER.warning("VerbrauchsMonitor: Abrechnungsdaten ungültig (Vertrag=%s, Zeitraum=%s–%s): %s: %s", snapshot.get("contract_id"), snapshot.get("period_start"), snapshot.get("period_end"), type(err).__name__, err)
             return self.async_abort(reason="settlement_invalid_sources")
-        if any(page["segment"] is not None for page in pages):
+        if "assignment_windows_snapshot" in snapshot or any(page["segment"] is not None for page in pages):
             return await self._async_settlement_physical_readings(pages, user_input)
         rows = settlement_reading_rows(snapshot)
         if not rows:
@@ -3313,8 +6056,10 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         meter_id = meter_ids[index]
         if user_input and user_input.get("back"):
             drafts[meter_id] = dict(user_input)
-            if index:
-                self._settlement_meter_index -= 1
+            previous = next((i for i in range(index-1, -1, -1)
+                             if meter_ids[i] not in getattr(self, '_settlement_locked', set())), None)
+            if previous is not None:
+                self._settlement_meter_index = previous
                 return await self.async_step_settlement_readings()
             return await self.async_step_settlement_create_confirm()
         meter = next(item for item in snapshot["meters_snapshot"] if str(item["id"]) == meter_id)
@@ -3325,7 +6070,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             for tariff in snapshot["tariffs_snapshot"]
             if snapshot["period_start"] < str(tariff.get("effective_from", "")) <= snapshot["period_end"]
         })
-        last = index == len(meter_ids) - 1
+        last = not any(mid not in getattr(self, "_settlement_locked", set()) for mid in meter_ids[index+1:])
         step_id = "settlement_readings" if last else "settlement_readings_next"
         close_role = "current" if live else "closing"
 
@@ -3334,7 +6079,17 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             return [form.get(f"{direction}_opening", ""), *changes, form.get(f"{direction}_{close_role}", "")]
 
         errors = {}
-        if user_input is not None:
+        skipped = set(getattr(self, '_settlement_skipped', set()))
+        skipping = bool(user_input and user_input.get('vm_navigation') == 'skip_meter')
+        if skipping and user_input.get('draft', {}).get('vm_position', str(index+1)) != str(index+1):
+            return await self.async_step_settlement_readings()
+        if skipping:
+            if not self._settlement_can_skip(snapshot):
+                errors['base'] = 'settlement_selection_annual'
+            else:
+                skipped.add(meter_id)
+        if user_input is not None and not skipping:
+            skipped.discard(meter_id)
             drafts[meter_id] = dict(user_input)
             for direction in directions:
                 readings = values(user_input, direction)
@@ -3350,37 +6105,48 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     and snapshot["period_start"] <= segment["removed_at"][:10] <= snapshot["period_end"]
                     for segment in snapshot["physical_meter_periods_snapshot"]
                 )
-                if not exchanged and None not in parsed and any(a > b for a, b in zip(parsed, parsed[1:])):
+                if (not exchanged and None not in parsed and any(a > b for a, b in zip(parsed, parsed[1:]))
+                        and not await self._settlement_proven_epoch_line(snapshot, meter_id, direction)):
                     field = "changes" if boundaries else close_role
                     errors[f"{direction}_{field}"] = "settlement_reading_decreased"
-            if not errors and not last:
-                self._settlement_meter_index += 1
+        if user_input is not None and not errors:
+            following = next((i for i in range(index+1, len(meter_ids)) if meter_ids[i] not in skipped), None)
+            if following is not None:
+                self._settlement_skipped = skipped
+                self._settlement_meter_index = following
                 return await self.async_step_settlement_readings()
+            from .settlement_selection import select_meters
+            try:
+                selected = select_meters(snapshot, skipped)
+            except ValueError as err:
+                errors['base'] = str(err)
 
         if user_input is not None and not errors:
             try:
-                readings = [values(drafts[row_meter_id], direction) for row_meter_id, _, direction in rows]
+                readings = [values(drafts[row_meter_id], direction) for row_meter_id, _, direction in rows if row_meter_id not in skipped]
                 data = await async_database_job(self.hass, load_data, self.hass)
                 contract, _, periods = self._settlement_context()
                 kind = snapshot["settlement_type"]
-                if not contract or periods.get(kind) != self._settlement_period:
+                if not contract or periods.get(getattr(self, "_settlement_period_key", kind)) != self._settlement_period:
                     return await self.async_step_settlement_create()
                 fresh = settlement_sources(
                     contract, self.config_entry.options, data, kind,
                     date.fromisoformat(snapshot["period_start"]), date.fromisoformat(snapshot["period_end"]),
                 )
                 if fresh != snapshot:
-                    self._pending_settlement = fresh
-                    self._settlement_meter_index = 0
-                    self._settlement_reading_drafts = {}
+                    self._settlement_initialize_readings(fresh, data, kind,
+                        date.fromisoformat(fresh['period_start']), date.fromisoformat(fresh['period_end']), dt_util.now().date())
                     return await self.async_step_settlement_readings()
-                result = await async_database_job(self.hass, 
-                    calculate_settlement, snapshot, readings,
+                selected = self._settlement_accounting_cutoff(selected)
+                from .operational_epochs import freeze_archive_register_evidence
+                selected = await async_database_job(self.hass, partial(freeze_archive_register_evidence, as_of=dt_util.now()), self.hass, selected, self.config_entry.options.get('meters', []))
+                result = await async_database_job(self.hass,
+                    calculate_settlement, selected, readings,
                 )
-                archive = await async_database_job(self.hass, 
-                    create_settlement, self.hass, {**snapshot, "result_snapshot": result, "status": "finalized", "created_at": dt_util.now().isoformat()},
-                )
-            except ValueError:
+                record = {**selected, "result_snapshot": result, "status": "finalized", "created_at": dt_util.now().isoformat()}
+                archive = await self._settlement_commit_archive(record, contract)
+            except (ValueError, KeyError, TypeError, ArithmeticError) as err:
+                _LOGGER.warning("VerbrauchsMonitor: Abrechnung nicht möglich (Vertrag=%s, Zeitraum=%s–%s): %s: %s", snapshot.get("contract_id"), snapshot.get("period_start"), snapshot.get("period_end"), type(err).__name__, err)
                 errors["base"] = "settlement_invalid_sources"
             except (OSError, SQLiteError):
                 _LOGGER.exception("Could not save final settlement")
@@ -3395,10 +6161,11 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         draft = drafts.get(meter_id, {})
         fields = {}
         for direction in directions:
+            history = {str(item.get("period_start")):item.get("value") for item in meter.get(f"{direction}_baseline_history",[])}
             defaults = {
                 "opening": self._settlement_opening_reading(snapshot, meter, direction),
-                **({"changes": "; ".join(str({str(item.get("period_start")): item.get("value") for item in meter.get(f"{direction}_baseline_history", [])}.get(day, "")) for day in boundaries)} if boundaries else {}),
-                close_role: self._settlement_live_reading(meter, direction) if live else "",
+                **({"changes": "; ".join([str(history.get(day) if history.get(day) not in (None, "") else await self._settlement_journal_reading(meter,direction,day)) for day in boundaries])} if boundaries else {}),
+                close_role: self._settlement_live_reading(meter, direction) if live else await self._settlement_journal_reading(meter,direction,snapshot["period_end"],closing=True),
             }
             for role, suggested in defaults.items():
                 key = f"{direction}_{role}"
@@ -3412,13 +6179,14 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         return self.async_show_form(
             step_id=step_id, data_schema=vol.Schema(fields), errors=errors,
             description_placeholders={
-                "meter": meter.get("name") or meter_id,
+                "meter": meter.get("name") or self._labels("Unbekannter Zähler", "Unknown meter"),
                 "position": str(index + 1), "total": str(len(meter_ids)),
                 "start": start.strftime(pattern), "end": end.strftime(pattern),
-                "changes": self._labels(
+                "vm_skip_meter": "yes" if self._settlement_can_skip(snapshot) else "no",
+                "changes": (self._labels(
                     f" Tarifwechsel am {change_dates}. Die Stände in dieser Reihenfolge mit Strichpunkten trennen.",
                     f" Tariff changes on {change_dates}. Separate readings in this order with semicolons.",
-                ) if change_dates else "",
+                ) if change_dates else "") + self._settlement_history_notice(snapshot),
             },
         )
 
@@ -3436,8 +6204,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         presentation without calculating or writing the archive again.
         """
         try:
-            result = self.async_show_menu(step_id="settlement", menu_options=[
-                "settlement_create", "settlement_view", "settlement_delete", "automatic_settlement", "settlement_back"])
+            result = self._settlement_current_menu()
             result = dict(result)
             placeholders = dict(result.get("description_placeholders") or {})
             placeholders["vm_created_settlement_id"] = archive_id
@@ -3470,10 +6237,35 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             )
             link = self._labels("Abrechnung öffnen", "Open settlement")
             details = f"[{link}]({url})"
+        from .settlement_lifecycle import status_label
+        state = status_label(selected, self._labels(True, False))
+        if state:
+            details = f"**{state}**\n\n{details}"
         return self.async_show_form(
             step_id="settlement_view_result", data_schema=vol.Schema({}),
             description_placeholders={"details": details},
         )
+
+    def _archived_settlement_choices(self, records, *, show_status=False, placeholder=True):
+        """Central localized archive picker; the placeholder is never an archive ID."""
+        from .settlement_lifecycle import status_label
+        german = self._labels(True, False)
+        def display_date(value):
+            try:
+                day = date.fromisoformat(str(value)[:10])
+                return day.strftime("%d.%m.%Y" if german else "%Y-%m-%d")
+            except (ValueError, TypeError):
+                return str(value or "–")
+        choices = []
+        if placeholder:
+            choices.append({"value": _NO_SETTLEMENT, "label": self._labels("Abrechnung auswählen", "Select settlement")})
+        for row in sorted(records, key=_settlement_created_order, reverse=True):
+            if not row.get("id"):
+                continue
+            status = status_label(row, german) if show_status and row.get("lifecycle") else ""
+            label = f"{row.get('settlement_number') or self._labels("Historische Abrechnung", "Historical settlement")} · {row.get('contract_name') or self._labels('Unbekannter Vertrag','Unknown contract')} – {display_date(row.get('period_start'))} – {display_date(row.get('period_end'))}"
+            choices.append({"value": str(row['id']), "label": f"{status} · {label}" if status else label})
+        return choices
 
     async def async_step_settlement_view(self, user_input=None):
         """Select and display a stored immutable settlement snapshot."""
@@ -3481,28 +6273,461 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         settlements = (await async_database_job(self.hass, load_data, self.hass)).get("settlements", [])
         if not settlements:
             return self.async_abort(reason="no_settlements")
-        choices = [{"value": str(x.get("id")), "label": f"{x.get('settlement_number') or x.get('id')} · {x.get('contract_name') or x.get('contract_id')} – {x.get('period_start')} – {x.get('period_end')}"} for x in sorted(settlements, key=_settlement_direction_order)]
-        if user_input is None:
+        choices = self._archived_settlement_choices(settlements, show_status=True, placeholder=False)
+        selected = next((x for x in settlements if x.get("id") and str(x["id"]) == str((user_input or {}).get("settlement_id"))), None)
+        if selected is None:
             return self.async_show_form(step_id="settlement_view", data_schema=vol.Schema({
                 vol.Required("settlement_id"): selector.SelectSelector(selector.SelectSelectorConfig(options=choices, mode=selector.SelectSelectorMode.DROPDOWN))
-            }), description_placeholders={"vm_settlement_ids": json.dumps([str(x["id"]) for x in settlements if x.get("result_snapshot") and x.get("id")])})
-        selected = next((x for x in settlements if str(x.get("id")) == str(user_input.get("settlement_id"))), None)
-        if selected is None:
-            return self.async_abort(reason="settlement_not_found")
+            }), errors={"base": "select_settlement"} if user_input is not None else {},
+                description_placeholders={"vm_settlement_ids": json.dumps([str(x["id"]) for x in sorted(settlements,key=lambda x:(str(x.get("historical_values",{}).get("invoice_date") or x.get("period_end") or ""),_settlement_created_order(x))) if x.get("result_snapshot") and x.get("id")]), "vm_require_settlement": "yes"})
         return self._settlement_result(selected)
 
     async def async_step_settlement_view_result(self, user_input=None):
         """Return after viewing the selected archived settlement."""
-        return await self.async_step_settlement()
+        return await self.async_step_settlement_current()
+
+    async def async_step_settlement_cancel(self, user_input=None):
+        """Cancel a finalized annual statement without deleting its calculation."""
+        return await self._settlement_lifecycle_form('cancel', user_input)
+
+    async def async_step_settlement_reopen(self, user_input=None):
+        """Explicitly reopen one previously cancelled statement for manual reissue."""
+        return await self._settlement_lifecycle_form('reopen', user_input)
+
+    async def _settlement_lifecycle_form(self, action, user_input):
+        from .database import load_data, change_settlement_lifecycle
+        from .settlement_lifecycle import annual_final, lifecycle_state
+        state = 'active' if action == 'cancel' else 'cancelled'
+        data = await async_database_job(self.hass, load_data, self.hass)
+        candidates = [row for row in data.get('settlements', []) if annual_final(row)
+                      and row.get('result_snapshot') and lifecycle_state(row) == state]
+        if not candidates:
+            return self.async_abort(reason='no_settlements')
+        choices = self._archived_settlement_choices(candidates)
+        fields = {vol.Required('settlement_id', default=_NO_SETTLEMENT): selector.SelectSelector(selector.SelectSelectorConfig(options=choices, mode=selector.SelectSelectorMode.DROPDOWN))}
+        if action == 'cancel':
+            fields[vol.Required('reason')] = selector.TextSelector(selector.TextSelectorConfig())
+        fields[vol.Required('confirm', default=False)] = bool
+        errors = {}
+        if user_input is not None:
+            if user_input.get('confirm') is not True:
+                errors['base'] = 'reset_confirmation_required'
+            elif str(user_input.get('settlement_id')) not in {str(row['id']) for row in candidates}:
+                errors['base'] = 'select_settlement'
+            else:
+                try:
+                    await async_database_job(self.hass, partial(change_settlement_lifecycle, confirmed=True,
+                        reason=user_input.get('reason')), self.hass, user_input['settlement_id'], action)
+                except (ValueError, KeyError, TypeError, ArithmeticError) as err:
+                    errors['base'] = str(err) if str(err) in ('settlement_reason_required', 'settlement_boundary_changed') else 'settlement_lifecycle_invalid'
+                except (OSError, SQLiteError):
+                    _LOGGER.exception('Could not store settlement lifecycle event')
+                    errors['base'] = 'database_error'
+                else:
+                    return await self.async_step_settlement_annual()
+        return self.async_show_form(step_id=f'settlement_{action}', data_schema=vol.Schema(fields), errors=errors, description_placeholders={'vm_require_settlement': 'yes'})
+
+    async def async_step_settlement_split(self, user_input=None):
+        """Select a reopened annual statement and an interior month boundary."""
+        from .database import load_data
+        from .settlement_lifecycle import lifecycle_state
+        from .settlement_split import split_rows
+        data = await async_database_job(self.hass, load_data, self.hass)
+        candidates = [row for row in data.get('settlements', []) if lifecycle_state(row) == 'reopened']
+        if not candidates:
+            return self.async_abort(reason='no_settlements')
+        choices = self._archived_settlement_choices(candidates)
+        errors = {}
+        if user_input is not None:
+            selected = next((row for row in candidates if str(row['id']) == str(user_input.get('settlement_id'))), None)
+            try:
+                if selected is None:
+                    raise ValueError('settlement_lifecycle_invalid')
+                day = date.fromisoformat(str(user_input.get('split_day', '')))
+                rows = split_rows(selected,day)
+            except (ValueError, KeyError, TypeError, ArithmeticError) as err:
+                errors['base'] = str(err) if str(err) in ('settlement_split_unsupported','settlement_lifecycle_invalid') else 'settlement_split_unsupported'
+            else:
+                self._settlement_split_archive = deepcopy(selected)
+                self._settlement_split_day = day.isoformat()
+                self._settlement_split_rows = rows
+                return await self.async_step_settlement_split_readings()
+        return self.async_show_form(step_id='settlement_split',data_schema=vol.Schema({
+            vol.Required('settlement_id', default=_NO_SETTLEMENT): selector.SelectSelector(selector.SelectSelectorConfig(options=choices,mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Required('split_day'): selector.DateSelector(),
+        }),errors=errors, description_placeholders={'vm_require_settlement': 'yes'})
+
+    async def async_step_settlement_split_readings(self, user_input=None):
+        """Collect one exact boundary value per meter and billing direction."""
+        from .settlement_split import plan_split
+        archive = getattr(self,'_settlement_split_archive',None)
+        if not archive:
+            return await self.async_step_settlement_split()
+        rows = self._settlement_split_rows
+        details = []
+        for i,row in enumerate(rows,1):
+            label = self._labels('Verbrauch','Consumption') if row['direction']=='consumption' else self._labels('Einspeisung','Feed-in')
+            known = self._settlement_format_reading(row['value']) if row['value'] is not None else '–'
+            name = row['meter_name']
+            if row.get('meter_number'):
+                name += f" ({row['meter_number']})"
+            details.append(f"{i}. {name} · {label}: {known} kWh ({self._settlement_format_reading(row['min'])} – {self._settlement_format_reading(row['max'])})")
+        errors = {}
+        if user_input is not None:
+            readings = str(user_input.get('readings','')).split(';')
+            try:
+                children = await self.hass.async_add_executor_job(plan_split,archive,self._settlement_split_day,readings)
+            except (ValueError,KeyError,TypeError,ArithmeticError) as err:
+                errors['base'] = str(err) if str(err) in ('settlement_split_readings','settlement_split_totals','settlement_split_unsupported','settlement_boundary_changed') else 'settlement_split_unsupported'
+            else:
+                self._settlement_split_values = readings
+                self._settlement_split_preview = children
+                return await self.async_step_settlement_split_confirm()
+        default = '; '.join(self._settlement_format_reading(row['value']) if row['value'] is not None else '' for row in rows)
+        return self.async_show_form(step_id='settlement_split_readings',data_schema=vol.Schema({vol.Required('readings',default=default):selector.TextSelector(selector.TextSelectorConfig())}),
+            description_placeholders={'day':date.fromisoformat(self._settlement_split_day).strftime(self._labels('%d.%m.%Y','%Y-%m-%d')), 'rows':'\n'.join(details)},errors=errors)
+
+    async def async_step_settlement_split_confirm(self, user_input=None):
+        """Persist both reports together only after explicit confirmation."""
+        from .database import split_settlement_archive
+        children = getattr(self,'_settlement_split_preview',None)
+        if not children:
+            return await self.async_step_settlement_split()
+        descriptions=[]
+        for row in children:
+            amounts=[]
+            for direction,value in row['result_snapshot']['balances'].items():
+                label = self._labels('Verbrauch','Consumption') if direction=='consumption' else self._labels('Einspeisung','Feed-in')
+                amounts.append(f"{label}: {self._settlement_format_reading(value)} {getattr(self.hass.config,'currency','EUR')}")
+            descriptions.append(self._settlement_period_label(date.fromisoformat(row['period_start']),date.fromisoformat(row['period_end']))+' · '+', '.join(amounts))
+        errors={}
+        if user_input is not None:
+            if user_input.get('confirm') is not True:
+                errors['base']='reset_confirmation_required'
+            else:
+                archive=self._settlement_split_archive
+                try:
+                    await async_database_job(self.hass,partial(split_settlement_archive,confirmed=True,expected_archive=archive),self.hass,archive['id'],self._settlement_split_day,self._settlement_split_values)
+                except (ValueError,KeyError,TypeError,ArithmeticError):
+                    errors['base']='settlement_lifecycle_invalid'
+                except (OSError,SQLiteError):
+                    _LOGGER.exception('Could not persist split settlements')
+                    errors['base']='database_error'
+                else:
+                    return await self.async_step_settlement_annual()
+        return self.async_show_form(step_id='settlement_split_confirm',data_schema=vol.Schema({vol.Required('confirm',default=False):bool}),description_placeholders={'details':'\n\n'.join(descriptions)},errors=errors)
+
+    async def async_step_settlement_batch(self, user_input=None):
+        """Select all adjacent finalized annual reports for one correction."""
+        from .database import load_data
+        from .settlement_lifecycle import annual_final, lifecycle_state
+        from .settlement_batch_correction import boundary_rows
+        data = await async_database_job(self.hass,load_data,self.hass)
+        candidates = [row for row in data.get('settlements',[]) if annual_final(row) and lifecycle_state(row)=='active' and row.get('result_snapshot')]
+        if len(candidates)<2:
+            return self.async_abort(reason='no_settlements')
+        errors = {}
+        if user_input is not None:
+            selected = user_input.get('settlement_ids',[])
+            rows = [row for row in candidates if row['id'] in selected]
+            reason = str(user_input.get('reason','')).strip()
+            try:
+                if len(rows)!=len(selected) or not reason:
+                    raise ValueError('settlement_batch_unsupported')
+                evidence = await self.hass.async_add_executor_job(boundary_rows,rows)
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                errors['base']='settlement_batch_unsupported'
+            else:
+                self._settlement_batch_archives=deepcopy(rows)
+                self._settlement_batch_evidence=evidence
+                self._settlement_batch_reason=reason
+                return await self.async_step_settlement_batch_readings()
+        return self.async_show_form(step_id='settlement_batch',data_schema=vol.Schema({
+            vol.Required('settlement_ids'): selector.SelectSelector(selector.SelectSelectorConfig(options=self._archived_settlement_choices(candidates,placeholder=False),multiple=True,mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Required('reason'): selector.TextSelector(selector.TextSelectorConfig()),
+        }),errors=errors)
+
+    async def async_step_settlement_batch_readings(self,user_input=None):
+        """Collect a proven reading at every common boundary."""
+        from .settlement_batch_correction import plan_batch
+        archives=getattr(self,'_settlement_batch_archives',None)
+        if not archives:
+            return await self.async_step_settlement_batch()
+        evidence=self._settlement_batch_evidence
+        errors={}
+        if user_input is not None:
+            readings=str(user_input.get('readings','')).split(';')
+            try:
+                preview=await self.hass.async_add_executor_job(plan_batch,archives,readings,self._settlement_batch_reason)
+            except (ValueError,KeyError,TypeError,ArithmeticError):
+                errors['base']='settlement_batch_unsupported'
+            else:
+                self._settlement_batch_values=readings
+                self._settlement_batch_preview=preview
+                return await self.async_step_settlement_batch_confirm()
+        details=[]
+        for item in evidence:
+            label=self._labels('Verbrauch','Consumption') if item['direction']=='consumption' else self._labels('Einspeisung','Feed-in')
+            day=date.fromisoformat(item['date']).strftime(self._labels('%d.%m.%Y','%Y-%m-%d'))
+            if item['value'] is None:
+                previous = self._settlement_format_reading(item['previous_closing'])
+                following = self._settlement_format_reading(item['next_opening'])
+                conflict = self._labels('Widerspruch – vorheriger Endstand / folgender Anfangsstand', 'Conflict – previous closing / following opening')
+                details.append(f"{day} · {item['meter_name']} · {label}: {conflict}: {previous} / {following} kWh")
+            else:
+                details.append(f"{day} · {item['meter_name']} · {label}: {self._settlement_format_reading(item['value'])} kWh")
+        return self.async_show_form(step_id='settlement_batch_readings',data_schema=vol.Schema({
+            vol.Required('readings',default='; '.join(self._settlement_format_reading(item['value']) if item['value'] is not None else '' for item in evidence)): selector.TextSelector(selector.TextSelectorConfig()),
+        }),description_placeholders={'rows':'\n'.join(details)},errors=errors)
+
+    async def async_step_settlement_batch_confirm(self,user_input=None):
+        """Preview old/new balances and persist all replacements atomically."""
+        from .database import correct_settlement_boundaries
+        preview=getattr(self,'_settlement_batch_preview',None)
+        if not preview:
+            return await self.async_step_settlement_batch()
+        archives=self._settlement_batch_archives
+        by_id={row['id']:row for row in archives}
+        descriptions=[]
+        currency=getattr(self.hass.config,'currency','EUR')
+        for new, ident in zip(preview,preview[0]['boundary_batch_snapshot']['parents'],strict=True):
+            old=by_id[ident]
+            label=self._settlement_period_label(date.fromisoformat(new['period_start']),date.fromisoformat(new['period_end']))
+            balances=[]
+            for direction,value in new['result_snapshot']['balances'].items():
+                title=self._labels('Verbrauch','Consumption') if direction=='consumption' else self._labels('Einspeisung','Feed-in')
+                old_value=old['result_snapshot']['balances'][direction]
+                balances.append(f"{title}: {self._settlement_format_reading(old_value)} → {self._settlement_format_reading(value)} {currency}")
+            descriptions.append(escape(str(new['contract_snapshot'].get('name') or new['contract_id']))+' · '+label+' · '+', '.join(balances))
+        errors={}
+        if user_input is not None:
+            if user_input.get('confirm') is not True:
+                errors['base']='reset_confirmation_required'
+            else:
+                try:
+                    await async_database_job(self.hass,partial(correct_settlement_boundaries,confirmed=True),self.hass,archives,self._settlement_batch_values,self._settlement_batch_reason)
+                except (ValueError,KeyError,TypeError,ArithmeticError):
+                    errors['base']='settlement_batch_unsupported'
+                except (OSError,SQLiteError):
+                    _LOGGER.exception('Could not persist corrected settlement boundaries')
+                    errors['base']='database_error'
+                else:
+                    return await self.async_step_settlement_annual()
+        return self.async_show_form(step_id='settlement_batch_confirm',data_schema=vol.Schema({vol.Required('confirm',default=False):bool}),description_placeholders={'details':'\n\n'.join(descriptions)},errors=errors)
+
+    async def async_step_settlement_epoch(self, user_input=None):
+        """Select a reproducible full annual archive for a register correction."""
+        from .database import load_data
+        from .register_epochs import eligible_segments, PROOF, revision_proof, plan_archive
+        from .settlement_lifecycle import lifecycle_state
+
+        def candidates():
+            result = {}
+            for row in load_data(self.hass).get('settlements', []):
+                if lifecycle_state(row) != 'active':
+                    continue
+                try:
+                    segments = eligible_segments(row)
+                except (ValueError, KeyError, TypeError, ArithmeticError):
+                    continue
+                result[str(row['id'])] = (row, segments)
+            return result
+
+        staged = getattr(self, '_settlement_epoch_staged', [])
+        available = await async_database_job(self.hass, candidates)
+        available = {key: value for key, value in available.items() if key not in {str(item[0]['id']) for item in staged}}
+        if not available:
+            return self.async_abort(reason='no_settlements')
+        self._settlement_epoch_can_stage = len(available) > 1
+        errors = {}
+        if user_input is not None:
+            selected = available.get(str(user_input.get('settlement_id')))
+            reason = str(user_input.get('reason') or '').strip()
+            mode = user_input.get('revision_mode', 'append')
+            if selected and reason and mode in ('append', 'replace', 'retract') and (mode == 'append' or PROOF in selected[0]):
+                self._settlement_epoch_archive, self._settlement_epoch_segments = deepcopy(selected)
+                previous = self._settlement_epoch_archive.get(PROOF, {})
+                now = dt_util.now()
+                zone = getattr(self.hass.config, 'time_zone', None) or getattr(now.tzinfo, 'key', None) or str(now.tzinfo)
+                self._settlement_epoch_timezone = previous.get('timezone') or self._settlement_epoch_archive.get('accounting_timezone') or str(zone)
+                self._settlement_epoch_reason = reason
+                self._settlement_epoch_mode = mode
+                self._settlement_epoch_stage_more = user_input.get('add_archive') is True and self._settlement_epoch_can_stage
+                self._settlement_epoch_events = deepcopy(previous.get('events', [])) if mode == 'append' else []
+                if mode == 'retract':
+                    proof = revision_proof(previous, [], reason)
+                    try:
+                        preview = await async_database_job(self.hass, plan_archive, self._settlement_epoch_archive, proof)
+                    except (ValueError, KeyError, TypeError, ArithmeticError):
+                        errors['base'] = 'settlement_epoch_unsupported'
+                    else:
+                        return await self._settlement_epoch_preview_ready(preview)
+                else:
+                    return await self.async_step_settlement_epoch_event()
+            errors['base'] = 'settlement_epoch_unsupported'
+        details = '\n'.join(escape(f"{old['settlement_number']} · {proof['reason']}") for old, proof, _ in staged)
+        return self.async_show_form(step_id='settlement_epoch', data_schema=vol.Schema({
+            vol.Required('settlement_id', default=_NO_SETTLEMENT): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=self._archived_settlement_choices([row for row, _ in available.values()]), mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Required('reason'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Required('revision_mode', default='append'): _select([
+                {'value':'append','label':self._labels('Ereignisse ergänzen','Add events')},
+                {'value':'replace','label':self._labels('Bisherige Nachweise vollständig ersetzen','Replace all previous evidence')},
+                {'value':'retract','label':self._labels('Bisherige Nachweise vollständig widerrufen','Retract all previous evidence')}]),
+            **({vol.Optional('add_archive', default=False): bool} if self._settlement_epoch_can_stage else {}),
+        }), errors=errors, description_placeholders={'vm_require_settlement': 'yes', 'details': details})
+
+    async def _settlement_epoch_preview_ready(self, preview):
+        """Stage a verified archive or display the shared final confirmation."""
+        self._settlement_epoch_proof = preview['register_epoch_snapshot']
+        self._settlement_epoch_preview = preview
+        if getattr(self, '_settlement_epoch_stage_more', False):
+            staged = list(getattr(self, '_settlement_epoch_staged', []))
+            staged.append(deepcopy((self._settlement_epoch_archive, self._settlement_epoch_proof, preview)))
+            self._settlement_epoch_staged = staged
+            self._settlement_epoch_stage_more = False
+            return await self.async_step_settlement_epoch()
+        return await self.async_step_settlement_epoch_confirm()
+
+    def _settlement_epoch_description(self, event, *, archive=None, zone_name=None):
+        """Localized raw-register proof; a reset is not a physical replacement."""
+        from .register_epochs import stamp
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(zone_name or self._settlement_epoch_timezone)
+        first = stamp(event['start_at']).astimezone(zone).isoformat(sep=' ', timespec='seconds')
+        last = stamp(event['end_at']).astimezone(zone).isoformat(sep=' ', timespec='seconds')
+        segments = self._settlement_epoch_segments if archive is None else archive['physical_meter_periods_snapshot']
+        segment = next(s for s in segments if str(s['id']) == event['segment_id'])
+        direction = self._labels('Verbrauch','Consumption') if event['direction']=='consumption' else self._labels('Einspeisung','Feed-in')
+        kind = self._labels('Zählerreset','Register reset') if event['kind']=='reset' else self._labels('Zählerüberlauf','Register rollover')
+        text = f"{segment.get('physical_meter_number') or self._labels('Zählernummer unbekannt','Unknown meter number')} · {direction} · {kind}: {first}"
+        if first != last:
+            text += f" – {last}"
+        text += f" · {self._settlement_format_reading(event['before'])} → {self._settlement_format_reading(event['after'])} kWh"
+        if event['kind'] == 'rollover':
+            text += f" · {self._labels('Registerumfang','Register modulus')}: {self._settlement_format_reading(event['modulus'])} kWh · {self._labels('Anzahl','Count')}: {event['wraps']}"
+        return escape(text + '\n' + event['reason'])
+
+    async def async_step_settlement_epoch_event(self, user_input=None):
+        """Stage one or more documented discontinuities without writing data."""
+        from .register_epochs import PROOF, EpochPlan, identity, plan_archive, stamp, revision_proof
+        from zoneinfo import ZoneInfo
+        archive = getattr(self, '_settlement_epoch_archive', None)
+        if archive is None:
+            return await self.async_step_settlement_epoch()
+        segments = self._settlement_epoch_segments
+        choices = []
+        for segment in segments:
+            direction = self._labels('Verbrauch','Consumption') if segment['direction']=='consumption' else self._labels('Einspeisung','Feed-in')
+            name = next((m.get('name') for m in archive['meters_snapshot'] if str(m['id'])==str(segment['meter_id'])), None)
+            choices.append({'value':str(segment['id']), 'label':f"{name or self._labels('Unbenannter Zähler','Unnamed meter')} · {direction} · {segment.get('physical_meter_number') or self._labels('Zählernummer unbekannt','Unknown meter number')} · {str(segment['installed_at'])[:10]} – {str(segment.get('removed_at') or '–')[:10]}"})
+        errors = {}
+        if user_input is not None:
+            try:
+                segment = next(s for s in segments if str(s['id']) == str(user_input.get('segment_id')))
+                zone = ZoneInfo(self._settlement_epoch_timezone)
+                now = dt_util.now().astimezone(zone)
+                first = stamp(user_input['start_at'])
+                last = stamp(user_input.get('end_at') or user_input['start_at'])
+                if last > now:
+                    raise ValueError('settlement_epoch_unsupported')
+                event = dict(segment_id=str(segment['id']), installation_id=identity(segment), meter_id=str(segment['meter_id']), direction=segment['direction'],
+                             kind=user_input['kind'], start_at=first.isoformat(), end_at=last.isoformat(),
+                             before=user_input['before'], after=user_input['after'], reason=user_input['evidence'])
+                if event['kind'] == 'rollover':
+                    count = str(user_input.get('wraps') or '').strip()
+                    if not count.isdecimal():
+                        raise ValueError('settlement_epoch_unsupported')
+                    event.update(modulus=user_input.get('modulus'), wraps=int(count))
+                elif user_input.get('modulus') or user_input.get('wraps'):
+                    raise ValueError('settlement_epoch_unsupported')
+                events = [*self._settlement_epoch_events, event]
+                previous = archive.get(PROOF)
+                if previous and (getattr(self, '_settlement_epoch_mode', 'append') == 'replace' or previous['version'] == 2):
+                    proof = revision_proof(previous, events, self._settlement_epoch_reason)
+                else:
+                    proof = dict(version=1, timezone=self._settlement_epoch_timezone, reason=self._settlement_epoch_reason, events=events)
+                plan = await self.hass.async_add_executor_job(EpochPlan, {**archive, PROOF:proof})
+                normalized = plan.evidence()
+                if user_input.get('add_another') is True:
+                    self._settlement_epoch_events = normalized['events']
+                    return await self.async_step_settlement_epoch_event()
+                preview = await self.hass.async_add_executor_job(plan_archive, archive, normalized)
+            except (StopIteration, ValueError, KeyError, TypeError, ArithmeticError, OSError):
+                errors['base'] = 'settlement_epoch_unsupported'
+            else:
+                return await self._settlement_epoch_preview_ready(preview)
+        details = '\n\n'.join(self._settlement_epoch_description(event) for event in self._settlement_epoch_events) or self._labels('Noch keine Ereignisse vorgemerkt.','No events staged yet.')
+        return self.async_show_form(step_id='settlement_epoch_event', data_schema=vol.Schema({
+            vol.Required('segment_id'): selector.SelectSelector(selector.SelectSelectorConfig(options=choices,mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Required('kind',default='reset'): selector.SelectSelector(selector.SelectSelectorConfig(options=[
+                {'value':'reset','label':self._labels('Zählerreset','Register reset')},
+                {'value':'rollover','label':self._labels('Zählerüberlauf','Register rollover')}],mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Required('start_at'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Optional('end_at'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Required('before'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Required('after'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Optional('modulus'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Optional('wraps'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Required('evidence'): selector.TextSelector(selector.TextSelectorConfig()),
+            vol.Required('add_another',default=False): bool,
+        }), description_placeholders={'details':details,'timezone':escape(self._settlement_epoch_timezone)},errors=errors)
+
+    async def async_step_settlement_epoch_confirm(self, user_input=None):
+        """Show actual energy and balance differences; commit only on confirmation."""
+        from .database import correct_settlement_register_epoch_batch
+        preview = getattr(self, '_settlement_epoch_preview', None)
+        if not preview:
+            return await self.async_step_settlement_epoch()
+        original = self._settlement_epoch_archive
+        proof = self._settlement_epoch_proof
+        items = [*getattr(self, '_settlement_epoch_staged', []), (original, proof, preview)]
+        details = []
+        for original, proof, preview in items:
+            details.append(escape(f"{original['settlement_number']} · {original['period_start']} – {original['period_end']} · {proof['reason']}"))
+            old_lines = {(str(l['meter_id']),l['direction']):l for l in original['result_snapshot']['lines']}
+            for line in preview['result_snapshot']['lines']:
+                old = old_lines[str(line['meter_id']),line['direction']]
+                direction = self._labels('Verbrauch','Consumption') if line['direction']=='consumption' else self._labels('Einspeisung','Feed-in')
+                details.append(escape(f"{line['meter_name']} · {direction}: {self._settlement_format_reading(old['energy_kwh'])} → {self._settlement_format_reading(line['energy_kwh'])} kWh"))
+            currency = getattr(self.hass.config,'currency','EUR')
+            for direction, value in preview['result_snapshot']['balances'].items():
+                name = self._labels('Saldo Verbrauch','Consumption balance') if direction=='consumption' else self._labels('Saldo Einspeisung','Feed-in balance')
+                details.append(escape(f"{name}: {self._settlement_format_reading(original['result_snapshot']['balances'][direction])} → {self._settlement_format_reading(value)} {currency}"))
+            if proof['version'] == 2:
+                details.append(self._labels('Bisherige Nachweise (bleiben im Archiv):', 'Previous evidence (remains archived):'))
+                details.extend(self._settlement_epoch_description(event, archive=original, zone_name=proof['timezone']) for event in original['register_epoch_snapshot']['events'])
+                details.append(self._labels('Neue gültige Nachweise:', 'New effective evidence:'))
+                if not proof['events']:
+                    details.append(self._labels('Keine Registerereignisse – vollständiger Widerruf.', 'No register events – complete retraction.'))
+            details.extend(self._settlement_epoch_description(event, archive=original, zone_name=proof['timezone']) for event in proof['events'])
+        errors = {}
+        if user_input is not None:
+            if user_input.get('confirm') is not True:
+                errors['base'] = 'reset_confirmation_required'
+            else:
+                try:
+                    await async_database_job(self.hass,partial(correct_settlement_register_epoch_batch,confirmed=True),self.hass,[(old, evidence) for old, evidence, _ in items])
+                except (ValueError, KeyError, TypeError, ArithmeticError):
+                    errors['base'] = 'settlement_epoch_unsupported'
+                except (OSError, SQLiteError):
+                    _LOGGER.exception('Could not persist historical register correction')
+                    errors['base'] = 'database_error'
+                else:
+                    return await self.async_step_settlement_annual()
+        return self.async_show_form(step_id='settlement_epoch_confirm',data_schema=vol.Schema({vol.Required('confirm',default=False):bool}),
+                                    description_placeholders={'details':'\n\n'.join(details)},errors=errors)
 
     async def async_step_settlement_delete(self, user_input=None):
         """Delete only explicitly selected archived settlements after confirmation."""
         from .database import load_data
+        from .settlement_lifecycle import protected_archive
         self._settlement_delete_ids = []
         settlements = (await async_database_job(self.hass, load_data, self.hass)).get("settlements", [])
+        settlements = [row for row in settlements if not protected_archive(row) and row.get("settlement_type") != "historical"]
         if not settlements:
             return self.async_abort(reason="no_settlements")
-        choices = [{"value": str(x.get("id")), "label": f"{x.get('settlement_number') or x.get('id')} · {x.get('contract_name') or x.get('contract_id')} – {x.get('period_start')} – {x.get('period_end')}"} for x in sorted(settlements, key=_settlement_direction_order)]
+        choices = self._archived_settlement_choices(settlements, placeholder=False)
         selected = (user_input or {}).get("settlement_ids") or []
         if isinstance(selected, str):
             selected = [selected]
@@ -3518,7 +6743,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 errors={"base": "select_settlement"} if user_input is not None else {},
             )
         self._settlement_delete_ids = [str(x) for x in selected]
-        names = [f"{x.get('contract_name') or x.get('contract_id')} ({x.get('period_start')} – {x.get('period_end')})" for x in settlements if str(x.get("id")) in self._settlement_delete_ids]
+        names = [c["label"] for c in choices if c["value"] in self._settlement_delete_ids]
         self._settlement_delete_names = names
         return self._settlement_delete_confirmation()
 
@@ -3541,9 +6766,15 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             return self._settlement_delete_confirmation({"base": "reset_confirmation_required"})
         from .database import delete_settlements
         from functools import partial
-        await async_database_job(self.hass, partial(delete_settlements, self.hass, self._settlement_delete_ids))
+        try:
+            await async_database_job(self.hass, partial(delete_settlements, self.hass, self._settlement_delete_ids))
+        except ValueError:
+            return self._settlement_delete_confirmation({'base': 'settlement_lifecycle_invalid'})
+        except (OSError, SQLiteError):
+            _LOGGER.exception('Could not delete settlement')
+            return self._settlement_delete_confirmation({'base': 'database_error'})
         self._settlement_delete_ids = []
-        return await self.async_step_settlement()
+        return await self.async_step_settlement_current()
 
     async def async_step_billing(self, user_input=None):
         """Offer monthly advances and booking management with action feedback."""
@@ -3551,7 +6782,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         self._billing_feedback = ""
         return self.async_show_menu(
             step_id="billing",
-            menu_options=["advance_change", "advance_meter", "billing_bookings", "billing_back"],
+            menu_options=["advance_change", "advance_meter", "billing_bookings"],
             description_placeholders={"feedback": feedback},
         )
 
@@ -3576,12 +6807,16 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         for direction in directions:
             if direction not in measured:
                 continue
+            if "deferred_direction_contracts" in meter and not meter.get(f"{direction}_entity"):
+                continue
             linked = meter.get(f"{direction}_contract_id")
             contract = contracts.get(str(linked)) if linked else (
-                legacy if not legacy_directions or direction in legacy_directions else None
+                legacy if direction not in meter.get("contract_reset_pending", []) and (not legacy_directions or direction in legacy_directions) else None
             )
             if contract:
-                resolved[direction] = contract
+                supported = contract_billing_directions(contract)
+                if not supported or direction in supported:
+                    resolved[direction] = contract
         return resolved
 
     def _advance_change_direction_label(self, direction):
@@ -3602,7 +6837,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         for meter_id, meter in sorted(meters.items(), key=lambda item: _direction_order(item[1])):
             name = meter.get("name") or self._labels("Stromzähler", "Electricity meter")
             linked = [
-                f"{self._advance_change_direction_label(direction)}: {str(contract.get('name') or contract['id'])}"
+                f"{self._advance_change_direction_label(direction)}: {str(contract.get('name') or self._labels('Unbekannter Vertrag','Unknown contract'))}"
                 for direction, contract in self._advance_change_contracts(meter).items()
             ]
             choices.append({"value": meter_id, "label": f"{name} – {' · '.join(linked)}" if linked else name})
@@ -3653,8 +6888,6 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         if not start_text:
             return self.async_abort(reason="missing_billing_start")
         start = date.fromisoformat(str(start_text)[:10])
-        duration = max(1, int(contract.get("billing_period_months", 12) or 12))
-        start_index = start.year * 12 + start.month - 1
         from homeassistant.util import dt as dt_util
         today = dt_util.now().date()
         next_index = today.year * 12 + today.month
@@ -3663,7 +6896,14 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         cursor = next_month
         # The current month is deliberately excluded. Offer the next seven
         # calendar months even when this crosses a billing-period boundary.
-        while len(choices) < 7:
+        expiry = date.fromisoformat(str(contract["contract_end"])[:10]) if contract.get("contract_end") else None
+        first_due = max(start, date.fromisoformat(str(contract.get("contract_start") or start)[:10]))
+        for _ in range(7):
+            if expiry and cursor > expiry:
+                break
+            if cursor < first_due:
+                cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
+                continue
             key = cursor.strftime("%Y-%m")
             german_months = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
             english_months = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
@@ -3677,11 +6917,12 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         net_advance = contract.get("monthly_advance", 0) if direction == "consumption" else _feed_in_monthly_advance_net(contract)
         default = gross_from_net(net_advance, contract.get("vat_rate", 19))
         current_key = today.strftime("%Y-%m")
-        current_amount = get_monthly_advance(ledger, meter_id=self._change_advance_meter_id, direction=direction, month=current_key, default=default)
+        current_amount = get_monthly_advance(ledger, meter_id=self._change_advance_meter_id, direction=direction, month=current_key, default=default, contract_id=str(contract["id"]))
         active_changes = [
             x for x in ledger.get("monthly_advances", [])
             if x.get("meter_id") == self._change_advance_meter_id
             and x.get("direction") == direction
+            and x.get("contract_id") in (None, "", str(contract["id"]))
             and x.get("source") == "manual"
             and not x.get("superseded")
         ]
@@ -3736,15 +6977,12 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 allowed_months = {choice["value"] for choice in choices}
                 if selected.strftime("%Y-%m") not in allowed_months or selected <= date(today.year, today.month, 1):
                     raise ValueError("effective_month_must_be_future")
-                # Resolve the billing period containing the selected month.
-                # A new period starts every configured duration, anchored to
-                # the contract's original billing-period start month.
-                selected_index = selected.year * 12 + selected.month - 1
-                period_number = max(0, (selected_index - start_index) // duration)
-                period_end_index = start_index + (period_number + 1) * duration - 1
+                # Use the actual inclusive contract period, including partial
+                # months, leap days and early expiry, not a month-index estimate.
+                _, period_end = settlement_periods(contract, selected)["interim"]
                 values = {}
                 cursor = selected
-                while cursor.year * 12 + cursor.month - 1 <= period_end_index:
+                while cursor <= period_end:
                     values[cursor.strftime("%Y-%m")] = amount
                     cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
                 await async_database_job(self.hass, partial(record_monthly_advances, self.hass, meter_id=self._change_advance_meter_id, direction=direction, contract_id=str(contract["id"]), amounts=values))
@@ -3785,9 +7023,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             if meter is None:
                 return await self.async_step_advance_meter()
             self._advance_meter_id = selected
-            directions = [{"value": "consumption", "label": self._labels("Verbrauch", "Consumption")}]
-            if meter.get("feed_in_entity"):
-                directions.append({"value": "feed_in", "label": self._labels("Einspeisung", "Feed-in")})
+            directions = [{"value": d, "label": self._advance_change_direction_label(d)} for d in self._advance_change_contracts(meter)]
+            if not directions:
+                return self.async_abort(reason="no_contracts")
             if len(directions) == 1:
                 self._advance_direction = directions[0]["value"]
                 return await self.async_step_advance_months()
@@ -3804,9 +7042,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         meter = next((m for m in self.config_entry.options.get("meters", []) if str(m.get("id")) == self._advance_meter_id and _active_meter(m)), None)
         if meter is None:
             return await self.async_step_advance_meter()
-        options = [{"value": "consumption", "label": self._labels("Verbrauch", "Consumption")}]
-        if meter.get("feed_in_entity"):
-            options.append({"value": "feed_in", "label": self._labels("Einspeisung", "Feed-in")})
+        options = [{"value": d, "label": self._advance_change_direction_label(d)} for d in self._advance_change_contracts(meter)]
+        if not options:
+            return self.async_abort(reason="no_contracts")
         return self.async_show_form(step_id="advance_direction", data_schema=vol.Schema({vol.Required("direction"): _select(options)}))
 
     async def async_step_advance_months(self, user_input=None):
@@ -3819,19 +7057,28 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         meter = next((m for m in self.config_entry.options.get("meters", []) if str(m.get("id")) == self._advance_meter_id and _active_meter(m)), None)
         if meter is None:
             return await self.async_step_advance_meter()
-        contract = next(c for c in self.config_entry.options.get("contracts", []) if c.get("id") == meter.get("contract_id"))
+        contract = self._advance_change_contracts(meter).get(self._advance_direction)
+        if contract is None:
+            return self.async_abort(reason="no_contracts")
         start_text = contract.get("billing_period_start") or contract.get("billing_start") or contract.get("contract_start")
         if not start_text:
             return self.async_abort(reason="missing_billing_start")
         start = date.fromisoformat(str(start_text)[:10])
         from homeassistant.util import dt as dt_util
         today = dt_util.now().date()
-        duration = max(1, int(contract.get("billing_period_months", 12) or 12))
+        try:
+            periods = settlement_periods(contract, today)
+        except (ValueError, TypeError, OverflowError):
+            return self.async_abort(reason="missing_billing_start")
+        period = periods.get("interim") or periods.get("annual")
+        if not period:
+            return self.async_abort(reason="no_current_billing_month")
+        start, end = period
         months = []
         cursor = date(start.year, start.month, 1)
-        for _ in range(duration):
-            if cursor > date(today.year, today.month, 1):
-                break
+        if cursor < start:
+            cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
+        while cursor <= min(today, end):
             months.append(cursor.strftime("%Y-%m"))
             cursor = date(cursor.year + (cursor.month == 12), 1 if cursor.month == 12 else cursor.month + 1, 1)
         if not months:
@@ -3850,7 +7097,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 partial(
                     migrate_legacy_zero_feed_in_advances, self.hass,
                     meter_id=self._advance_meter_id,
-                    contract_id=str(meter.get("contract_id")),
+                    contract_id=str(contract["id"]),
                     default_gross_amount=contract_default_gross,
                 )
             )
@@ -3874,7 +7121,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                     amounts[month] = amount
                 await async_database_job(self.hass, partial(record_monthly_advances, self.hass,
                     meter_id=self._advance_meter_id, direction=self._advance_direction,
-                    contract_id=str(meter.get("contract_id")), amounts=amounts))
+                    contract_id=str(contract["id"]), amounts=amounts))
             except (InvalidOperation, ValueError, TypeError, KeyError):
                 return self.async_show_form(step_id="advance_months", data_schema=self._advance_month_schema(months, ledger), errors={"base": "invalid_advance_amount"})
             await self.hass.config_entries.async_reload(self.config_entry.entry_id)
@@ -3887,7 +7134,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         meter = next((m for m in self.config_entry.options.get("meters", []) if str(m.get("id")) == self._advance_meter_id and _active_meter(m)), None)
         if meter is None:
             return vol.Schema({})
-        contract = next(c for c in self.config_entry.options.get("contracts", []) if c.get("id") == meter.get("contract_id"))
+        contract = self._advance_change_contracts(meter).get(self._advance_direction)
+        if contract is None:
+            return vol.Schema({})
         if self._advance_direction == "consumption":
             from .pricing import gross_from_net
             default = gross_from_net(contract.get("monthly_advance", 0), contract.get("vat_rate", 19))
@@ -3902,7 +7151,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             )
         fields = {}
         for month in months:
-            value = get_monthly_advance(ledger, meter_id=self._advance_meter_id, direction=self._advance_direction, month=month, default=default)
+            value = get_monthly_advance(ledger, meter_id=self._advance_meter_id, direction=self._advance_direction, month=month, default=default, contract_id=str(contract["id"]))
             fields[vol.Required(_month_field_label(month, self.hass), default=format_amount_de(value))] = selector.TextSelector(selector.TextSelectorConfig())
         return vol.Schema(fields)
 
@@ -3913,7 +7162,17 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             if action == "new":
                 self._booking_edit_id = str(uuid.uuid4())
                 self._booking_edit_data = {}
+                from .database import load_data
+                ledger = await async_database_job(self.hass, load_data, self.hass)
+                self._booking_physical_periods = ledger.get("physical_meter_periods", [])
                 return await self.async_step_booking_edit()
+            if action in ("allocate", "reassign", "reassign_batch"):
+                self._booking_batch_originals = []
+                self._booking_batch_commands = []
+                self._booking_allocation_mode = "reassign" if action == "reassign_batch" else action
+                if action == "reassign_batch":
+                    return await self.async_step_booking_batch_select()
+                return await self.async_step_booking_allocation_select()
             if action in ("edit", "delete"):
                 self._booking_action = action
                 return await self.async_step_booking_select()
@@ -3928,12 +7187,294 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             {"value": "new", "label": self._labels("Neue Buchung anlegen", "Create booking")},
             {"value": "edit", "label": self._labels("Buchung bearbeiten", "Edit booking")},
             {"value": "delete", "label": self._labels("Buchung löschen", "Delete booking")},
+            {"value": "allocate", "label": self._labels("Gemeinsame Zahlung aufteilen", "Allocate shared payment")},
+            {"value": "reassign", "label": self._labels("Zahlungszuordnung mit Nachweis korrigieren", "Correct payment attribution with evidence")},
+            {"value": "reassign_batch", "label": self._labels("Mehrere Zahlungszuordnungen gemeinsam korrigieren", "Correct multiple payment attributions together")},
         ]
         return vol.Schema({
             vol.Required("action", default="new"): selector.SelectSelector(
                 selector.SelectSelectorConfig(options=actions, mode=selector.SelectSelectorMode.DROPDOWN)
             )
         })
+
+    async def async_step_booking_allocation_select(self, user_input=None):
+        """Select one original cash movement; no implied amount or attribution."""
+        from .database import load_data
+        from .booking_allocation import exact_money, TYPES
+        ledger = await async_database_job(self.hass, load_data, self.hass)
+        self._booking_physical_periods = ledger.get("physical_meter_periods", [])
+        reassign = getattr(self, "_booking_allocation_mode", "allocate") == "reassign"
+        candidates = []
+        for row in ledger.get("bookings", []):
+            try:
+                if row.get("booking_type") not in TYPES or not row.get("id"):
+                    continue
+                amount = exact_money(row.get("amount"))
+                if (not reassign and abs(amount) < Decimal("0.02")) or (amount < 0 and row["booking_type"] != "correction"):
+                    continue
+                date.fromisoformat(str(row.get("date", ""))[:10])
+            except (ValueError, TypeError):
+                continue
+            candidates.append(row)
+        if not candidates:
+            return self.async_abort(reason="no_bookings")
+        if user_input is not None:
+            item = next((row for row in candidates if str(row["id"]) == user_input.get("selected")), None)
+            if item is not None:
+                self._booking_allocation_original = deepcopy(item)
+                self._booking_allocation_shares = []
+                if len(self._booking_allocation_targets()) >= (1 if reassign else 2):
+                    return await self.async_step_booking_allocation_share()
+        return self.async_show_form(step_id="booking_allocation_select",
+            data_schema=self._booking_select_schema(candidates),
+            errors={"base": "invalid_assignment"} if user_input is not None else None)
+
+    def _booking_allocation_targets(self):
+        """List only dated, configured targets not already used in this draft."""
+        from .booking_allocation import validate_allocation_target
+        original = self._booking_allocation_original
+        shares = self._booking_allocation_shares
+        direction = (shares[0]["direction"] if shares else original.get("direction"))
+        if direction not in ("consumption", "feed_in"):
+            direction = (original.get("legacy_assignment_evidence") or {}).get("direction")
+        options = self.config_entry.options
+        contracts = {str(c["id"]): c for key in ("retired_contracts", "contracts")
+                     for c in options.get(key, []) if c.get("id")}
+        used = {(s["meter_id"], s["direction"], s["contract_id"], s.get("physical_segment_id")) for s in shares}
+        from .register_collision import merge_physical_rows
+        from .payment_evidence import validate_physical_payment_target
+        try:
+            physical = merge_physical_rows(getattr(self, "_booking_physical_periods", []), options.get("physical_meter_periods", []))
+        except ValueError:
+            return {}
+        targets = {}
+        for meter in options.get("meters", []):
+            if not meter.get("id"):
+                continue
+            mid = str(meter["id"])
+            for d in ("consumption", "feed_in"):
+                # A full, evidenced correction may fix an incorrectly recorded
+                # direction. A split remains confined to the original direction.
+                if (direction in ("consumption", "feed_in") and direction != d
+                        and getattr(self, "_booking_allocation_mode", "allocate") != "reassign"):
+                    continue
+                for cid, contract in contracts.items():
+                    base_target = {"meter_id": mid, "direction": d, "contract_id": cid}
+                    try:
+                        validate_allocation_target(options, {**base_target, "date": str(original["date"])[:10]})
+                    except (ValueError, TypeError, KeyError):
+                        continue
+                    name = self._labels("Verbrauch", "Consumption") if d == "consumption" else self._labels("Einspeisung", "Feed-in")
+                    label = f"{meter.get('name', mid)} ({meter.get('meter_number', '')}) · {name} · {contract.get('name', cid)} ({contract.get('contract_number', '')})"
+                    choices = [(None, label)]
+                    matching = [(sid, row) for sid, row in physical.items() if str(row.get("meter_id")) == mid and row.get("direction") == d]
+                    if len(matching) > 1 or original.get("physical_segment_id"):
+                        for sid, row in matching:
+                            target = {**base_target, "date": str(original["date"])[:10], "physical_segment_id": sid}
+                            try:
+                                validate_physical_payment_target(target, physical.values(), options)
+                            except (ValueError, TypeError, KeyError):
+                                continue
+                            number = row.get("physical_meter_number") or row.get("meter_number") or self._labels("Zähler", "Meter")
+                            span = str(row.get("installed_at") or "")[:10] + " – " + (str(row.get("removed_at") or "")[:10] or self._labels("aktiv", "active"))
+                            choices.append((sid, label + " · " + str(number) + " · " + span))
+                    for sid, display in choices:
+                        key = (mid, d, cid, sid)
+                        if key in used or any(u[:3] == key[:3] and (u[3] is None or sid is None) for u in used):
+                            continue
+                        target = {**base_target, **({"physical_segment_id": sid} if sid else {})}
+                        if (getattr(self, "_booking_allocation_mode", "allocate") == "reassign"
+                                and original.get("status", "assigned") == "assigned"
+                                and all(original.get(k) == target.get(k) for k in (*base_target, "physical_segment_id"))):
+                            continue
+                        targets[json.dumps([mid, d, cid] + ([sid] if sid else []), ensure_ascii=False)] = (target, display)
+        return targets
+
+    def _booking_allocation_amount(self, amount):
+        formatted = format_amount_de(amount)
+        return self._labels(formatted, formatted.translate(str.maketrans(".,", ",."))) + " €"
+
+    async def async_step_booking_allocation_share(self, user_input=None):
+        """Enter one evidenced share; automatically stop at the exact total."""
+        from .booking_allocation import exact_money
+        original = self._booking_allocation_original
+        shares = self._booking_allocation_shares
+        targets = self._booking_allocation_targets()
+        remaining = exact_money(original["amount"]) - sum((Decimal(row["amount"]) for row in shares), Decimal(0))
+        error = None
+        if user_input is not None:
+            try:
+                target = targets[user_input["target"]][0]
+                amount = exact_money(_parse_localized_decimal(user_input["amount"]))
+                if (amount < 0) != (remaining < 0) or abs(amount) > abs(remaining):
+                    raise ValueError("Invalid share")
+                reassign = getattr(self, "_booking_allocation_mode", "allocate") == "reassign"
+                if reassign and (shares or amount != remaining):
+                    raise ValueError("Reassignment requires the entire original amount")
+                if not reassign and not shares and amount == remaining:
+                    raise ValueError("At least two targets required")
+                draft = [*shares, {**target, "amount": str(amount)}]
+                self._booking_allocation_shares = draft
+                if amount == remaining:
+                    if getattr(self, "_booking_batch_originals", []):
+                        return await self.async_step_booking_batch_evidence()
+                    return await self.async_step_booking_allocation_confirm()
+                if self._booking_allocation_targets():
+                    return await self.async_step_booking_allocation_share()
+                self._booking_allocation_shares = shares
+                raise ValueError("No further eligible target")
+            except (ValueError, InvalidOperation, KeyError, TypeError):
+                error = {"base": "invalid_allocation"}
+        return self.async_show_form(step_id="booking_allocation_share", errors=error,
+            description_placeholders={"booking": self._booking_display_label(original, detailed=True),
+                "remaining": self._booking_allocation_amount(remaining), "number": str(len(shares)+1)},
+            data_schema=vol.Schema({vol.Required("target"): _select([{"value": k, "label": v[1]} for k,v in targets.items()]),
+                vol.Required("amount"): selector.TextSelector(selector.TextSelectorConfig())}))
+
+    async def async_step_booking_batch_select(self, user_input=None):
+        """Select several existing cash movements, preserving their preimages."""
+        from .database import load_data
+        from .booking_allocation import TYPES, exact_money
+        ledger = await async_database_job(self.hass, load_data, self.hass)
+        self._booking_physical_periods = ledger.get("physical_meter_periods", [])
+        candidates = {}
+        for row in ledger.get("bookings", []):
+            try:
+                if not row.get("id") or row.get("booking_type") not in TYPES:
+                    continue
+                amount = exact_money(row.get("amount"))
+                if amount < 0 and row["booking_type"] != "correction":
+                    continue
+                date.fromisoformat(str(row["date"])[:10])
+                self._booking_allocation_original = deepcopy(row)
+                self._booking_allocation_shares = []
+                if self._booking_allocation_targets():
+                    candidates[str(row['id'])] = row
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                continue
+        if len(candidates) < 2:
+            return self.async_abort(reason="no_bookings")
+        if user_input is not None:
+            ids = user_input.get('selected', [])
+            if isinstance(ids,list) and len(ids)>=2 and len(ids)==len(set(ids)) and set(ids)<=candidates.keys():
+                self._booking_batch_originals = [deepcopy(candidates[i]) for i in ids]
+                self._booking_batch_commands = []
+                self._booking_allocation_original = deepcopy(self._booking_batch_originals[0])
+                self._booking_allocation_shares = []
+                return await self.async_step_booking_allocation_share()
+        choices = self._booking_choices(candidates.values())
+        return self.async_show_form(step_id='booking_batch_select',
+            data_schema=vol.Schema({vol.Required('selected'): selector.SelectSelector(selector.SelectSelectorConfig(options=choices,multiple=True,mode=selector.SelectSelectorMode.DROPDOWN))}),
+            errors={"base":"invalid_allocation"} if user_input is not None else None)
+
+    async def async_step_booking_batch_evidence(self, user_input=None):
+        """Stage one proven full reattribution without changing the ledger."""
+        from .booking_allocation import allocation_rows, recorded_direction
+        original = self._booking_allocation_original
+        shares = self._booking_allocation_shares
+        direction = recorded_direction(original)
+        correction = direction is not None and shares[0]['direction'] != direction
+        rows = allocation_rows(original, shares, 'preview', direction_correction=correction)
+        error = None
+        if user_input is not None:
+            evidence = str(user_input.get('evidence') or '').strip()
+            if evidence:
+                self._booking_batch_commands.append(dict(booking_id=original['id'], expected=deepcopy(original),
+                    shares=deepcopy(shares), evidence=evidence, direction_correction=correction))
+                index = len(self._booking_batch_commands)
+                if index == len(self._booking_batch_originals):
+                    return await self.async_step_booking_batch_confirm()
+                self._booking_allocation_original = deepcopy(self._booking_batch_originals[index])
+                self._booking_allocation_shares = []
+                return await self.async_step_booking_allocation_share()
+            error = {'base':'invalid_allocation'}
+        return self.async_show_form(step_id='booking_batch_evidence', errors=error,
+            description_placeholders={'booking':self._booking_display_label(original),'target':self._booking_display_label(rows[0]),
+                'number':str(len(self._booking_batch_commands)+1),'total':str(len(self._booking_batch_originals))},
+            data_schema=vol.Schema({vol.Required('evidence'):selector.TextSelector(selector.TextSelectorConfig())}))
+
+    async def async_step_booking_batch_confirm(self, user_input=None):
+        """Confirm every payment preimage and target in one durable operation."""
+        from .booking_allocation import allocation_rows
+        from .database import allocate_bookings
+        commands = deepcopy(self._booking_batch_commands)
+        if len(commands)<2 or len(commands)!=len(self._booking_batch_originals):
+            return await self.async_step_booking_batch_select()
+        summary=[]
+        for cmd in commands:
+            children=allocation_rows(cmd['expected'],cmd['shares'],cmd['evidence'],direction_correction=cmd['direction_correction'])
+            summary.append(self._booking_display_label(cmd['expected'])+' → '+self._booking_display_label(children[0])+'\n'+escape(cmd['evidence']))
+        error=None
+        if user_input is not None:
+            if user_input.get('confirm') is not True:
+                error={'base':'reset_confirmation_required'}
+            else:
+                try:
+                    from .exchange_recovery import exchange_lock
+                    from .backup_gate import gate_for, finish_operation
+                    async with exchange_lock(self.hass,self.config_entry.entry_id):
+                        async with gate_for(self.hass).operation():
+                            await finish_operation(self.hass.async_add_executor_job(partial(allocate_bookings,self.hass,commands,
+                                options=deepcopy(self.config_entry.options),confirmed=True)))
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    error={'base':'invalid_allocation'}
+                except Exception:
+                    _LOGGER.exception('VerbrauchsMonitor: booking batch could not be saved')
+                    error={'base':'save_failed'}
+                else:
+                    self._booking_batch_originals=[]
+                    self._booking_batch_commands=[]
+                    await self.hass.config_entries.async_reload(self.config_entry.entry_id)
+                    return await self.async_step_billing_bookings()
+        return self.async_show_form(step_id='booking_batch_confirm',errors=error,
+            description_placeholders={'details':'\n\n'.join(summary)},
+            data_schema=vol.Schema({vol.Required('confirm',default=False):bool}))
+
+    async def async_step_booking_allocation_confirm(self, user_input=None):
+        """Show exact conserved shares before a single durable ledger commit."""
+        from .booking_allocation import allocation_rows, recorded_direction
+        from .database import allocate_booking
+        original = self._booking_allocation_original
+        shares = self._booking_allocation_shares
+        direction = recorded_direction(original)
+        direction_correction = (getattr(self, "_booking_allocation_mode", "allocate") == "reassign"
+                                and len(shares) == 1 and direction is not None
+                                and shares[0]["direction"] != direction)
+        rows = allocation_rows(original, shares, "preview", direction_correction=direction_correction)
+        error = None
+        if user_input is not None:
+            if user_input.get("confirm") is not True:
+                error = {"base": "reset_confirmation_required"}
+            else:
+                try:
+                    from .exchange_recovery import exchange_lock
+                    from .backup_gate import gate_for, finish_operation
+                    async with exchange_lock(self.hass, self.config_entry.entry_id):
+                        async with gate_for(self.hass).operation():
+                            await finish_operation(self.hass.async_add_executor_job(partial(allocate_booking, self.hass, original["id"],
+                                shares, user_input.get("evidence", "").strip(), expected=original,
+                                options=deepcopy(self.config_entry.options), confirmed=True,
+                                direction_correction=direction_correction)))
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    error = {"base": "invalid_allocation"}
+                except Exception:
+                    _LOGGER.exception("VerbrauchsMonitor: booking allocation could not be saved")
+                    error = {"base": "save_failed"}
+                else:
+                    await self.hass.config_entries.async_reload(self.config_entry.entry_id)
+                    return await self.async_step_billing_bookings()
+        summary = "\n".join("- " + self._booking_display_label(row) for row in rows)
+        if direction_correction:
+            labels = {"consumption": self._labels("Verbrauch", "Consumption"),
+                      "feed_in": self._labels("Einspeisung", "Feed-in")}
+            summary = (self._labels("Korrektur der falsch erfassten Energierichtung: ",
+                                    "Correction of the incorrectly recorded energy direction: ")
+                       + labels[direction] + " → " + labels[shares[0]["direction"]] + "\n\n" + summary)
+        return self.async_show_form(step_id="booking_allocation_confirm", errors=error,
+            description_placeholders={"booking": self._booking_display_label(original, detailed=True),
+                "shares": summary},
+            data_schema=vol.Schema({vol.Required("evidence", default=(user_input or {}).get("evidence", "")): selector.TextSelector(selector.TextSelectorConfig()),
+                                    vol.Required("confirm", default=False): bool}))
 
     async def async_step_booking_select(self, user_input=None):
         """Select an existing booking only after edit/delete was chosen."""
@@ -3958,6 +7499,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 return await self.async_step_booking_delete_confirm()
             self._booking_edit_id = selected
             self._booking_edit_data = dict(item)
+            self._booking_physical_periods = ledger.get("physical_meter_periods", [])
             return await self.async_step_booking_edit()
         return self.async_show_form(
             step_id=step_id,
@@ -3972,47 +7514,89 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         """Continue the selected edit flow."""
         return await self.async_step_booking_select(user_input)
 
+    def _booking_display_label(self, booking, *, detailed=False):
+        """Use a human-readable label even for unresolved historic allocations."""
+        options = self.config_entry.options
+        meters = {str(m.get("id")): m for m in options.get("meters", [])}
+        contracts = {str(c.get("id")): c for c in [*options.get("retired_contracts", []), *options.get("contracts", [])]}
+        meter = meters.get(str(booking.get("meter_id")), {})
+        contract = contracts.get(str(booking.get("contract_id")), {})
+        try:
+            day = date.fromisoformat(str(booking.get("date", ""))[:10])
+            stamp = self._labels(day.strftime("%d.%m.%Y"), day.isoformat())
+        except ValueError:
+            stamp = self._labels("Datum unbekannt", "Date unknown")
+        amount = format_amount_de(booking.get("amount", 0))
+        amount = self._labels(amount, amount.translate(str.maketrans(".,", ",.")))
+        assigned = booking.get("status") == "assigned" and bool(meter) and bool(contract)
+        status = self._labels("Zugeordnet", "Assigned") if assigned else self._labels("Zuordnung prüfen", "Check allocation")
+        physical_label = None
+        if booking.get("physical_segment_id"):
+            from .register_collision import merge_physical_rows
+            try:
+                physical = merge_physical_rows(getattr(self, "_booking_physical_periods", []), options.get("physical_meter_periods", []))
+                segment = physical.get(str(booking["physical_segment_id"]))
+            except ValueError:
+                segment = None
+            if segment:
+                number = segment.get("physical_meter_number") or segment.get("meter_number") or self._labels("Zähler", "Meter")
+                physical_label = str(number) + " · " + str(segment.get("installed_at") or "")[:10] + " – " + (str(segment.get("removed_at") or "")[:10] or self._labels("aktiv", "active"))
+            else:
+                physical_label = self._labels("Physische Zuordnung prüfen", "Check physical allocation")
+        if detailed:
+            from html import escape
+            pairs = [(self._labels("Buchungsdatum", "Payment date"), stamp),
+                (self._labels("Betrag", "Amount"), amount + " €"),
+                (self._labels("Zähler", "Meter"), meter.get("name")),
+                (self._labels("Vertrag", "Contract"), contract.get("name")),
+                (self._labels("Physischer Zähler", "Physical meter"), physical_label),
+                (self._labels("Status", "Status"), status),
+                (self._labels("Bemerkung", "Note"), booking.get("comment") or booking.get("description"))]
+            return "  \n".join(f"**{label}:** {escape(str(value))}" for label, value in pairs if value)
+        return " · ".join(str(part) for part in (stamp, amount + " €", status,
+            meter.get("name"), contract.get("name"), physical_label, booking.get("comment") or booking.get("description")) if part)
+
+    @staticmethod
+    def _disambiguate_display_choices(result):
+        """Preserve distinct selector values for equal human-readable labels."""
+        from collections import Counter
+        counts = Counter(item["label"] for item in result)
+        seen = Counter()
+        for item in result:
+            label = item["label"]
+            if counts[label] > 1:
+                seen[label] += 1
+                item["label"] += f" ({seen[label]}/{counts[label]})"
+        return result
+
+    def _booking_choices(self, rows):
+        """Disambiguate identical business labels without exposing identifiers."""
+        return self._disambiguate_display_choices([{"value": str(row["id"]), "label": self._booking_display_label(row)} for row in rows])
+
     def _booking_select_schema(self, bookings):
-        """Build the booking selector for the previously selected action."""
-        options = [
-            {
-                "value": str(b.get("id")),
-                "label": (
-                    f"{(str(b.get('date',''))[8:10] + '.' + str(b.get('date',''))[5:7] + '.' + str(b.get('date',''))[:4]) if len(str(b.get('date',''))) >= 10 else b.get('date','')}"
-                    f" – {format_amount_de(b.get('amount', 0))} €"
-                    f" – {self._labels('Zugeordnet' if b.get('status') == 'assigned' else 'Ungeklärt', 'Assigned' if b.get('status') == 'assigned' else 'Unresolved')}"
-                    f" – {b.get('comment') or b.get('description','')}"
-                ),
-            }
-            for b in bookings
-        ]
-        return vol.Schema({
-            vol.Required("selected"): _select(options)
-        })
+        """Keep technical identities exclusively in the selector values."""
+        options = self._booking_choices(sorted(bookings, key=lambda row: (str(row.get("date") or ""), str(row.get("id") or "")), reverse=True))
+        return vol.Schema({vol.Required("selected",default="__vm_no_selection__"): _select([{"value":"__vm_no_selection__","label":self._labels("Buchung auswählen","Select booking")},*options])})
 
     async def async_step_booking_delete_confirm(self, user_input=None):
         """Delete a selected booking only after an explicit confirmation."""
         if user_input is not None:
             if user_input.get("confirm") is not True:
                 return self._booking_delete_confirmation({"base": "reset_confirmation_required"})
-            from .database import load_data, save_data
-            ledger = await async_database_job(self.hass, load_data, self.hass)
-            booking_id = str(getattr(self, "_booking_delete_id", ""))
-            ledger["bookings"] = [
-                item for item in ledger.get("bookings", [])
-                if str(item.get("id")) != booking_id
-            ]
-            await async_database_job(self.hass, save_data, self.hass, ledger)
+            from .database import delete_booking
+            try:
+                await async_database_job(self.hass, partial(delete_booking, self.hass,
+                    str(getattr(self, "_booking_delete_id", "")),
+                    expected=getattr(self, "_booking_delete_data", {}), confirmed=True))
+            except (ValueError, OSError):
+                return self._booking_delete_confirmation({"base": "save_failed"})
             await self.hass.config_entries.async_reload(self.config_entry.entry_id)
             return await self.async_step_billing_bookings()
         return self._booking_delete_confirmation()
 
     def _booking_delete_confirmation(self, errors=None):
         item = getattr(self, "_booking_delete_data", {})
-        label = (
-            f"{item.get('date', '')} – {format_amount_de(item.get('amount', 0))} € – "
-            f"{item.get('comment') or item.get('description', '')}"
-        )
+        label = self._booking_display_label(item, detailed=True)
         return self.async_show_form(
             step_id="booking_delete_confirm",
             errors=errors,
@@ -4031,17 +7615,22 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 amount = validate_booking_amount(booking_type=booking_type, amount=amount)
             except (InvalidOperation, ValueError, TypeError):
                 return self.async_show_form(step_id="booking_edit", data_schema=self._booking_edit_schema(data), errors={"base": "invalid_amount"})
-            meter = next((m for m in self.config_entry.options.get("meters", []) if m.get("id") == user_input.get("meter_id")), None)
-            contract = next((c for c in self.config_entry.options.get("contracts", []) if c.get("id") == user_input.get("contract_id")), None)
-            if meter is None or not _active_meter(meter) or contract is None or contract.get("id") != self._advance_change_contracts(meter).get(user_input.get("direction", "consumption"), {}).get("id"):
-                return self.async_show_form(step_id="booking_edit", data_schema=self._booking_edit_schema(data), errors={"base": "invalid_assignment"})
-            if user_input.get("direction") == "feed_in" and not meter.get("feed_in_entity"):
+            from .assignment_history import validate_booking_target
+            try:
+                validate_booking_target(self.config_entry.options, user_input)
+            except (ValueError, KeyError, TypeError):
                 return self.async_show_form(step_id="booking_edit", data_schema=self._booking_edit_schema(data), errors={"base": "invalid_assignment"})
             item = {**data, **user_input, "amount": amount, "id": self._booking_edit_id,
                     "description": user_input.get("comment", ""), "status": "assigned", "source": "manual"}
+            if item.get("physical_segment_id") == "__vm_no_selection__":
+                item.pop("physical_segment_id")
             from .database import add_booking
             try:
-                await async_database_job(self.hass, add_booking, self.hass, item)
+                await async_database_job(self.hass, partial(add_booking, self.hass, item,
+                    expected=data, options=self.config_entry.options))
+            except ValueError as err:
+                return self.async_show_form(step_id="booking_edit", data_schema=self._booking_edit_schema(data),
+                    errors={"base": str(err) if str(err) == "settlement_physical_payment_unallocated" else "invalid_assignment"})
             except Exception:
                 _LOGGER.exception(
                     "VerbrauchsMonitor: Manuelle Buchung konnte nicht dauerhaft gespeichert werden "
@@ -4064,14 +7653,18 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     def _booking_edit_schema(self, data=None):
         """Build the form schema for editing an existing booking."""
         data = data or {}
-        meters = [m for m in self.config_entry.options.get("meters", []) if _active_meter(m)]
+        from .assignment_history import KEY
+        options = self.config_entry.options
+        meters = [m for m in options.get("meters", []) if _active_meter(m)
+                  or (m.get("meter_status") == "inaktiv" and m.get(KEY))]
         meter_options = [{"value": m.get("id"), "label": f"{m.get('name','Zähler')} ({m.get('meter_number','')})"} for m in sorted(meters, key=_direction_order)]
-        contracts = list(self.config_entry.options.get("contracts", []))
+        contracts_by_id = {str(c["id"]): c for c in [*options.get("retired_contracts", []), *options.get("contracts", [])] if c.get("id")}
+        contracts = list(contracts_by_id.values())
         contract_options = [{"value": c.get("id"), "label": f"{c.get('name','Vertrag')} ({c.get('contract_number','')})"} for c in sorted(contracts, key=_direction_order)]
-        return vol.Schema({
-            vol.Required("meter_id", default=data.get("meter_id") or (meter_options[0]["value"] if meter_options else "")): _select(meter_options),
-            vol.Required("direction", default=data.get("direction", "consumption")): selector.SelectSelector(selector.SelectSelectorConfig(options=[{"value":"consumption","label":self._labels("Verbrauch","Consumption")},{"value":"feed_in","label":self._labels("Einspeisung","Feed-in")}], mode=selector.SelectSelectorMode.DROPDOWN)),
-            vol.Required("contract_id", default=data.get("contract_id") or (contract_options[0]["value"] if contract_options else "")): _select(contract_options),
+        fields = {
+            vol.Required("meter_id", **({"default": data["meter_id"]} if data.get("meter_id") in {m["value"] for m in meter_options} else ({"default": meter_options[0]["value"]} if not data and meter_options else {}))): _select(meter_options),
+            vol.Required("direction", **({"default": data["direction"]} if data.get("direction") in ("consumption", "feed_in") else ({"default": "consumption"} if not data else {}))): selector.SelectSelector(selector.SelectSelectorConfig(options=[{"value":"consumption","label":self._labels("Verbrauch","Consumption")},{"value":"feed_in","label":self._labels("Einspeisung","Feed-in")}], mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Required("contract_id", **({"default": data["contract_id"]} if data.get("contract_id") in {c["value"] for c in contract_options} else ({"default": contract_options[0]["value"]} if not data and contract_options else {}))): _select(contract_options),
             vol.Required("date", default=data.get("date") or ""): selector.DateSelector(),
             vol.Required("amount", default=str(data.get("amount", 0)).replace(".", ",")): selector.TextSelector(selector.TextSelectorConfig()),
             vol.Optional("comment", default=data.get("comment", data.get("description", ""))): str,
@@ -4082,7 +7675,36 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 {"value": "extra_charge", "label": self._labels("Zusatzkosten", "Extra charge")},
                 {"value": "correction", "label": self._labels("Korrektur", "Correction")},
                             ], mode=selector.SelectSelectorMode.DROPDOWN)),
-        })
+        }
+        from .register_collision import merge_physical_rows
+        from collections import Counter
+        try:
+            physical = merge_physical_rows(getattr(self, "_booking_physical_periods", []),
+                                           options.get("physical_meter_periods", []))
+        except ValueError:
+            physical = {}
+        counts = Counter((str(row.get("meter_id")), row.get("direction")) for row in physical.values())
+        meter_names = {str(m.get("id")): m.get("name", "") for m in meters}
+        choices = []
+        for sid, row in sorted(physical.items(), key=lambda item: (str(item[1].get("installed_at") or ""), item[0])):
+            mid, direction = str(row.get("meter_id")), row.get("direction")
+            if mid not in meter_names or direction not in ("consumption", "feed_in"):
+                continue
+            if counts[(mid, direction)] < 2 and sid != data.get("physical_segment_id"):
+                continue
+            direction_label = self._labels("Verbrauch", "Consumption") if direction == "consumption" else self._labels("Einspeisung", "Feed-in")
+            first = str(row.get("installed_at") or "")[:10]
+            last = str(row.get("removed_at") or "")[:10]
+            label = " · ".join(filter(None, (meter_names[mid], direction_label, row.get("physical_meter_number") or row.get("meter_number"),
+                first + " – " + (last or self._labels("aktiv", "active")))))
+            choices.append({"value": sid, "label": label})
+        if choices:
+            choices = [{"value": "__vm_no_selection__", "label": self._labels("Keine ausdrückliche Zuordnung", "No explicit allocation")},
+                       *self._disambiguate_display_choices(choices)]
+            prior = data.get("physical_segment_id")
+            field = vol.Optional("physical_segment_id", **({"default": prior} if prior in {row["value"] for row in choices} else {}))
+            fields[field] = _select(choices)
+        return vol.Schema(fields)
 
     def _database_size_kib(self, size):
         """Format the physical byte count as localized binary kilobytes."""
@@ -4129,15 +7751,30 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             )
         else:
             info = f"Datenbankfehler: {details.get('message', 'Unbekannter Fehler')}"
+        health = details.get('automatic_integrity', {})
+        state = health.get('status', 'unknown')
+        states = {'ok': ('OK', 'OK'), 'error': ('Fehler', 'Error'),
+                  'incomplete': ('Nicht abgeschlossen', 'Incomplete'),
+                  'missing': ('Datenbank fehlt', 'Database missing'),
+                  'unknown': ('Noch nicht geprüft', 'Not checked yet')}
+        info += "\n\n" + self._labels('Automatische Integritätsprüfung:', 'Automatic integrity check:') + " " + self._labels(*states.get(state, states['unknown']))
+        for field, de, en in (('checked_at', 'Letzter Prüfversuch:', 'Last check attempt:'),
+                              ('last_success', 'Letzte erfolgreiche Prüfung:', 'Last successful check:')):
+            if health.get(field):
+                from homeassistant.util import dt as dt_util
+                parsed = dt_util.parse_datetime(str(health[field]))
+                stamp = dt_util.as_local(parsed) if parsed else None
+                formatted = stamp.strftime(self._labels('%d.%m.%Y, %H:%M:%S Uhr', '%Y-%m-%d, %H:%M:%S')) if stamp else str(health[field])
+                info += "\n" + self._labels(de, en) + " " + formatted
         return self.async_show_menu(
             step_id="database",
-            menu_options=["database_optimize", "database_backup", "database_reset", "database_back"],
-            description_placeholders={"database_info": info, "feedback": getattr(self, "_database_feedback", "")},
+            menu_options=["database_optimize", "database_backup", "database_reset"],
+            description_placeholders={"database_info": info, "feedback": getattr(self, "_database_feedback", ""), "vm_feedback_kind": getattr(self, "_database_feedback_kind", "")},
         )
 
     async def async_step_database_backup(self, user_input=None):
         """Offer manual backup actions without touching automatic backups."""
-        return self.async_show_menu(step_id="database_backup", menu_options=["database_backup_create", "database_backup_delete", "database_backup_back"])
+        return self.async_show_menu(step_id="database_backup", menu_options=["database_backup_create", "database_backup_delete"])
 
     async def async_step_database_backup_back(self, user_input=None):
         return await self.async_step_database()
@@ -4208,10 +7845,12 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
             try:
                 from .database import optimize as optimize_database
                 await async_database_job(self.hass, optimize_database, self.hass)
-                self._database_feedback = "Datenbank erfolgreich optimiert."
+                self._database_feedback = self._labels("**Datenbank erfolgreich optimiert.**", "**Database successfully optimized.**")
+                self._database_feedback_kind = "success"
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("VerbrauchsMonitor: Datenbankoptimierung fehlgeschlagen")
-                self._database_feedback = "Datenbankoptimierung fehlgeschlagen. Details stehen im Home-Assistant-Protokoll."
+                self._database_feedback = self._labels("**Datenbankoptimierung fehlgeschlagen. Details stehen im Home-Assistant-Protokoll.**", "**Database optimization failed. See the Home Assistant log.**")
+                self._database_feedback_kind = "error"
             return await self.async_step_database()
         return self.async_show_form(step_id="database_optimize", data_schema=vol.Schema({}))
 
@@ -4231,13 +7870,14 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 return await self.async_step_data_reset_success()
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("VerbrauchsMonitor: Datenbankreset fehlgeschlagen")
-                self._database_feedback = "Datenbankreset fehlgeschlagen. Details stehen im Home-Assistant-Protokoll."
+                self._database_feedback = self._labels("**Datenbankreset fehlgeschlagen. Details stehen im Home-Assistant-Protokoll.**", "**Database reset failed. See the Home Assistant log.**")
+                self._database_feedback_kind = "error"
             return await self.async_step_database()
         return self.async_show_form(step_id="database_reset_confirm", data_schema=self._reset_confirm_schema())
 
     async def async_step_data_management(self, user_input=None):
         """Navigate directly to reset scopes or database administration."""
-        return self.async_show_menu(step_id="data_management", menu_options=["reset_data", "period_reset_history", "recorder_entities", "database", "data_management_back"])
+        return self.async_show_menu(step_id="data_management", menu_options=["reset_data", "period_reset_history", "recorder_entities", "database"])
 
     async def async_step_data_management_back(self, user_input=None):
         """Return from data management to the main management menu."""
@@ -4307,7 +7947,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         """Choose the YAML indentation variant for Recorder entity lists."""
         return self.async_show_menu(
             step_id="recorder_entities",
-            menu_options=["recorder_entities_plain", "recorder_entities_include", "recorder_entities_back"],
+            menu_options=["recorder_entities_plain", "recorder_entities_include"],
         )
 
     async def async_step_recorder_entities_back(self, user_input=None):
@@ -4419,17 +8059,11 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         )})
 
     async def _async_append_period_reset_history(self, record):
-        """Append a durable, bounded audit record for each reset attempt."""
+        """Migrate the legacy store, then update the unlimited audit atomically."""
+        from .database import append_period_reset_history
         store = Store(self.hass, 1, f"{DOMAIN}_period_reset_history")
-        payload = await store.async_load() or {"entries": []}
-        entries = payload.get("entries") if isinstance(payload, dict) else []
-        if not isinstance(entries, list):
-            entries = []
-        record_id = record.get("id")
-        if record_id:
-            entries = [item for item in entries if not isinstance(item, dict) or item.get("id") != record_id]
-        entries.append(record)
-        await store.async_save({"entries": entries[-500:]})
+        await store.async_load()
+        await async_database_job(self.hass, append_period_reset_history, self.hass, record)
 
     async def async_step_period_reset_history(self, user_input=None):
         """Show the persistent history of meter/direction period resets."""
@@ -4438,7 +8072,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         entries = payload.get("entries", []) if isinstance(payload, dict) else []
         lines = []
         rows = []
-        for item in reversed(entries[-100:] if isinstance(entries, list) else []):
+        for item in reversed(entries if isinstance(entries, list) else []):
             if not isinstance(item, dict):
                 continue
             for selection in item.get("selections", []):
@@ -4639,6 +8273,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
                 return self._reset_warning_form(scopes, {"base": "reset_confirmation_required"})
             from copy import deepcopy
             options = deepcopy(dict(self.config_entry.options))
+            if ({"meters", "contracts"}.intersection(scopes)
+                    and any(m.get("dated_contract_assignments") for m in options.get("meters", []))):
+                return self._reset_warning_form(scopes, {"base": "assignment_history_protected"})
             if "periods" in scopes:
                 try:
                     await self._async_reset_period_stores()
@@ -4688,7 +8325,7 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
         opts = self.config_entry.options
         lines = []
         if "contracts" in scopes:
-            names = ", ".join(str(c.get("name") or c.get("id")) for c in opts.get("contracts", [])) or "–"
+            names = ", ".join(str(c.get("name") or self._labels("Unbekannter Vertrag", "Unknown contract")) for c in opts.get("contracts", [])) or "–"
             lines.append(self._labels("Vertragszuordnungen werden aufgehoben; bisherige Vertragsdaten bleiben historisch erhalten: ", "Contract assignments will be cleared; previous contract data is retained in history: ") + names)
         if "meters" in scopes:
             names = "\n".join(f"{m.get('name', '')} ({m.get('meter_number', '–')})" for m in opts.get("meters", [])) or "–"
@@ -4719,9 +8356,9 @@ class VerbrauchsMonitorOptionsFlow(_SetupWizardMixin, config_entries.OptionsFlow
     async def async_step_about(self, user_input=None):
         """Display informational metadata without changing stored options."""
         if user_input is not None:
-            return self.async_show_menu(step_id="init", menu_options=["contracts", "meters", "meter_exchange_menu", "billing", "settlement", "forecast", "data_management", "about"])
+            return self.async_show_menu(step_id="init", menu_options=["contracts", "meter_type", "billing", "settlement", "forecast", "data_management", "about"])
         return self.async_show_form(
             step_id="about",
             data_schema=vol.Schema({}),
-            description_placeholders={"version": RELEASE_VERSION, "revision": RELEASE_REVISION, "stage": RELEASE_STAGE},
+            description_placeholders={"version": RELEASE_VERSION.split("-")[0], "revision": RELEASE_REVISION, "stage": RELEASE_STAGE},
         )

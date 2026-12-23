@@ -1,20 +1,22 @@
-# VerbrauchsMonitor 0.1.1 – Prod
+# VerbrauchsMonitor 0.1.2 – Prod
+Stand: R0295
+Vergleichsbasis: Prod 0.1.1 (R0258)
 
-Stand: R0258
-Vergleichsbasis: Prod 0.1.0 – R0256
-
-## Datenbankverwaltung und Systemstabilität
-
-- Die Zugriffe auf die VerbrauchsMonitor-Datenbank wurden optimiert und die Kompatibilität mit der Home-Assistant-Datensicherung verbessert.
-- Datenbankaufgaben werden während der Sicherung koordiniert; die bisherige SQLite-Datensicherheit bleibt erhalten.
-
-## Prognose und Dashboard
-
-- Die Initialisierung und Bereitstellung der Prognosewerte nach Updates und Neustarts wurden optimiert. Letzte gültige Werte werden mit einem Hinweis auf die ausstehende Aktualisierung angezeigt, sofern die Abrechnungsgrundlage unverändert ist.
-- Die Prognose berücksichtigt die getrennten Vertragsdaten und nutzt bei zugeordneten Verträgen die bereits ermittelten Abrechnungsbeträge.
-- Die Darstellung der Prognose wurde an die unterschiedlichen Home-Assistant-Themes angepasst. Berechnete Prognosen werden den jeweiligen Zählern und Messrichtungen in der Dashboard-Karte eindeutig zugeordnet.
+## Änderungen
+- Aktuelle Zählerstände haben Vorrang. Messwerte und Geldwerte der laufenden Abrechnung werden konsistent aus dem Backend angezeigt; normale Aktualisierungen je Messrichtung werden im Fünf-Sekunden-Takt gebündelt.
+- Prognosen täglich ab 00:05 Uhr und Abschlagsempfehlungen ab 00:35 Uhr, frühestens eine Stunde nach dem Neustart. Verbrauch vor Einspeisung, zeitversetzte Bearbeitung. Gültige Prognosen bleiben über Neustarts erhalten.
+- Rückwirkende Tarifkorrekturen mit belegten Tarifabschnitten, Brutto-/Netto-Eingabe und optionaler Übernahme in die Vertragsdaten. Verträge aus einer bewusst ausgewählten Vorlage duplizieren.
+- Abrechnungsmenüs übersichtlicher gruppiert, historische Originale einzeln erfassen, bearbeiten und löschen. Neue PDF-Abrechnungen verwenden einheitliche Tabellenstrukturen; alte Originale behalten ihr Layout.
+- Zeitraumwerte, die mit einer Home-Assistant-Entität verknüpft sind, öffnen das native Entitätsfenster.
+- Finanzwerte bei ungeklärter Zahlungszuordnung nicht als gesichert darstellen; aktuelle Zählerstände bleiben verfügbar.
+- Verifizierbare einzelne physische Zählerabschnitte bei der Buchungszuordnung und -aufteilung unterstützen.
+- Bereinigte fiktive Beispieldaten und automatisierte Prüfungen der aktuellen Release-Archive. Keine zusätzlichen manuellen Freigabedateien.
+- PDF-Vorschau mit tatsächlicher Seitenzahl und Vor-/Zurück-Navigation; getrennte Navigation der Archivabrechnungen, jeweils nur eine PDF-Seite gerendert.
+- Neues PDF-Layout 7 mit durchgehend gemeinsamen Tabellen-Spaltenpositionen einschließlich Ergebnisblock. Vorhandene Archive behalten ihre Layoutversion.
+- Tarifkorrekturen und Vertragsduplikate ohne vorausgewählte Verträge, Abrechnungszeiträume oder Tarifarten.
+- Native Formularzeilen behalten ihre Größen beim Öffnen von Auswahllisten.
+- Tagesübersichten automatischer Zählerstände laden die Historie in Abschnitten von höchstens 31 ausgewählten Tagen. Blättern benötigt keine erneute Recorder-Abfrage; Korrekturen bleiben beleggebunden.
 
 ## Update-Hinweise
-
-- Voraussetzung: Home Assistant Core 2026.11.1 oder neuer. Vor dem Update eine konsistente Datensicherung erstellen.
-- Den Integrationsordner vollständig ersetzen, Home Assistant neu starten und das Dashboard neu laden. Kein Datenbankreset vorgesehen. Keine SQLite-WAL-Dateien manuell löschen. Während einer laufenden Home-Assistant-Datensicherung können schreibende Funktionen vorübergehend eingeschränkt sein.
+- Unterstützte Altbestände werden direkt migriert; keine Installation der Zwischenrevisionen erforderlich. Unvollständig belegte historische Korrekturen werden nicht geschätzt. Gas- und Wasserzähler sind noch nicht nutzbar.
+- Vor Installation vollständige HA-Sicherung erstellen. Hauptdatenbank /config/verbrauchsmonitor.db und SQLite-Seitendateien sowie privaten Unterordner custom_components/verbrauchsmonitor/data/ erhalten. HACS erhält den Unterordner automatisch. Keine Zwischeninstallation erforderlich. Home Assistant neu starten und das Dashboard neu laden.

@@ -29,6 +29,9 @@ def expected_entity_ids(options: dict, fallback_entry_id: str = "") -> dict[str,
         for direction, price_key in (("consumption", "purchase_price_net"), ("feed_in", "feed_in_price_net")):
             if not meter.get(f"{direction}_entity"):
                 continue
+            from .manual_source import manual_direction, manual_source_id
+            if manual_direction(meter,direction):
+                expected[f"{meter_id}_manual_{direction}"]=manual_source_id(meter_id,direction)
             expected[f"{meter_id}_{slug}_{direction}_kontostand"] = f"sensor.{ids[f'{direction}_balance']}"
             for period in ("today", "week", "month", "year"):
                 expected[f"{meter_id}_{slug}_{direction}_{period}"] = f"sensor.{ids[f'{direction}_{period}']}"

@@ -189,12 +189,17 @@ def direction_meter_data(data, direction):
     later incomplete swap is still invalid, not silently ignored.
     """
     excluded = set(data.get("precommissioning_exchange_ids", {}).get(direction, []))
-    if not excluded:
-        return data
-    return {**data, "meter_changes": [row for row in data.get("meter_changes", [])
-            if not (isinstance(row, dict) and row.get("exchange_id") in excluded
-                    and row.get(f"{direction}_reading") is None
-                    and row.get(f"new_{direction}_start_reading") is None)]}
+    result = data
+    if excluded:
+        result = {**data, "meter_changes": [row for row in data.get("meter_changes", [])
+                  if not (isinstance(row, dict) and row.get("exchange_id") in excluded
+                          and row.get(f"{direction}_reading") is None
+                          and row.get(f"new_{direction}_start_reading") is None)]}
+    physical = data.get("physical_registers", {}).get(direction)
+    if physical:
+        result = {**result, "meter_number": physical.get("number"),
+                  "installed_at": physical.get("installed_at")}
+    return result
 
 
 def calculate_meter_exchange_delta(current_reading, baseline_reading, changes, *, direction: str, period_start, as_of) -> Decimal | None:

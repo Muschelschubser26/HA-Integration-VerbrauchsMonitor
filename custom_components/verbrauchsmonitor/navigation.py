@@ -9,7 +9,7 @@ from functools import wraps
 import voluptuous as vol
 
 COMMAND = "vm_navigation"
-COMMITTED_SUCCESS = {"meter_delete_success", "contract_delete_success", "data_reset_success", "setup_exchange_success", "contract_save_success", "meter_exchange_success", "reading_correction_success"}
+COMMITTED_SUCCESS = {"logical_topology_success", "meter_delete_success", "contract_delete_success", "contract_archive_success", "data_reset_success", "setup_exchange_success", "contract_save_success", "meter_exchange_success", "reading_correction_success", "meter_assignment_success", "meter_reading_saved", "automatic_reading_saved", "source_switch_success", "meter_epoch_saved"}
 # Only integration-owned temporary state, never HA objects or config entries.
 PREFIXES = ("_setup_", "_contract_", "_meter_", "_exchange_", "_settlement_",
             "_pending_settlement", "_billing_", "_change_advance_", "_advance_",
@@ -18,19 +18,22 @@ BLOCKED = {"no_contracts", "no_meters", "no_settlements", "no_bookings",
            "settlement_no_meters", "contract_in_use", "exchange_candidates_missing",
            "exchange_preview_stale", "exchange_date_conflict", "exchange_invalid_datetime",
            "meter_not_found", "settlement_not_found", "missing_billing_start",
-           "no_future_billing_month", "no_current_billing_month"}
+           "no_future_billing_month", "no_current_billing_month",
+           "assignment_locked", "assignment_no_successor", "assignment_no_target",
+           "historical_repair_no_candidates", "database_error", "exchange_commit_failed"}
 
 
 class NavigationSchema(vol.Schema):
     """Keep the original visible schema; accept a separate explicit back command."""
-    def __init__(self, schema, *, menu=False):
+    def __init__(self, schema, *, menu=False, skip_meter=False):
         super().__init__(schema.schema)
         self.normal_schema = schema
         self.menu = menu
+        self.skip_meter = skip_meter
 
     def __call__(self, data):
         if isinstance(data, dict) and COMMAND in data:
-            if data[COMMAND] not in {"back", "cancel"} or set(data) - {COMMAND, "draft"}:
+            if data[COMMAND] not in ({"back", "cancel", "skip_meter"} if self.skip_meter else {"back", "cancel"}) or set(data) - {COMMAND, "draft"}:
                 raise vol.Invalid("Invalid navigation command")
             draft = data.get("draft", {})
             if not isinstance(draft, dict):
@@ -55,10 +58,26 @@ def _restore(flow, state):
 def _key(step, state):
     """Distinguish repeated meter forms that share the same translated step ID."""
     step_id = step.get("step_id")
-    if step_id == "setup_meter":
+    if step_id in ("contract_tariff_fields", "contract_tariff_values"):
+        return step_id, state.get("_contract_correction_index")
+    if step_id in ("setup_meter", "setup_meter_manual"):
         return step_id, state.get("_setup_data", {}).get("meter_index")
     if step_id in ("settlement_readings", "settlement_readings_next"):
         return step_id, state.get("_settlement_meter_index")
+    if step_id == "settlement_epoch":
+        return step_id, len(state.get("_settlement_epoch_staged", []))
+    if step_id == "settlement_epoch_event":
+        return step_id, (len(state.get("_settlement_epoch_staged", [])), len(state.get("_settlement_epoch_events", [])))
+    if step_id == "meter_epoch_event":
+        return step_id, len(state.get("_meter_epoch_events", []))
+    if step_id == "meter_epoch_observation":
+        return step_id, len(state.get("_meter_epoch_observations", []))
+    if step_id == "historical_repair_boundary":
+        return step_id, len(state.get("_meter_historical_boundaries", []))
+    if step_id == "booking_allocation_share":
+        return step_id, (len(state.get("_booking_batch_commands", [])),len(state.get("_booking_allocation_shares", [])))
+    if step_id == "booking_batch_evidence":
+        return step_id, len(state.get("_booking_batch_commands", []))
     return step_id, None
 
 
@@ -85,22 +104,38 @@ def _render(flow, frame):
     result["description_placeholders"] = placeholders
     schema = result.get("data_schema")
     if kind == "menu":
-        options = [option for option in result.get("menu_options", []) if not option.endswith("_back")]
+        # No navigation action is a visible menu item. Keep the reserved
+        # footer-only route in the server validation schema, not menu_options.
+        options = list(result.get("menu_options", []))
+        if any(option == "back" or option.endswith("_back") for option in options):
+            raise ValueError("Back belongs to the navigation footer, not menu_options")
         result["menu_options"] = options
-        routes = options + (["vm_back"] if len(flow._vm_frames) > 1 else [])
-        # HA builds a menu schema before storing the step; replace the original
-        # schema as well so the generic back route is actually dispatchable.
+        routes = options + (["vm_back"] if placeholders["vm_navigation"] == "back" else [])
+        # HA dispatches menu requests by next_step_id after schema validation.
         result["data_schema"] = vol.Schema({vol.Required("next_step_id"): vol.In(routes)})
         return result
     if kind == "form":
         schema = schema or vol.Schema({})
         if frame.get("draft"):
-            suggested = flow.add_suggested_values_to_schema(schema, frame["draft"])
+            # Only restore selections that still exist in the rendered options.
+            # Native dropdowns otherwise display the raw stale internal value.
+            draft = dict(frame["draft"])
+            for key, validator in schema.schema.items():
+                name = str(getattr(key, "schema", getattr(key, "name", key)))
+                config = getattr(validator, "config", None)
+                config = getattr(config, "kwargs", config)
+                options = config.get("options") if isinstance(config, dict) else None
+                if name in draft and options is not None:
+                    allowed = [o.get("value") if isinstance(o, dict) else o for o in options]
+                    values = draft[name] if isinstance(draft[name], list) else [draft[name]]
+                    if any(value not in allowed for value in values):
+                        draft.pop(name)
+            suggested = flow.add_suggested_values_to_schema(schema, draft)
             # Native HA may return a plain vol.Schema. Keep the meter schema's
             # explicit-clear semantics when adding suggestions on back/retry.
             schema = schema.with_visible_schema(suggested) if hasattr(schema, "with_visible_schema") else suggested
     if len(flow._vm_frames) > 1 and schema is not None:
-        result["data_schema"] = NavigationSchema(schema, menu=kind == "menu")
+        result["data_schema"] = NavigationSchema(schema, menu=kind == "menu", skip_meter=kind == "form" and result.get("step_id") in {"settlement_readings", "settlement_readings_next"} and placeholders.get("vm_skip_meter") == "yes")
     elif schema is not None:
         result["data_schema"] = schema
     return result
@@ -154,7 +189,8 @@ def _wrap(method):
             return _back(self, user_input.get("draft", {}))
         if frames and isinstance(user_input, dict):
             current = frames[-1]
-            draft = _draft(current, user_input)
+            values = user_input.get("draft", {}) if user_input.get(COMMAND) == "skip_meter" else user_input
+            draft = _draft(current, values)
             if draft != current.get("draft", {}):
                 self._vm_redo.clear()
             current["draft"] = draft
@@ -180,6 +216,13 @@ def _wrap(method):
         # Explicit returns to a menu discard completed subflows. After a
         # finalized settlement, its preview must return to the settlement menu.
         if frames and key[0] == "settlement_view_result" and frames[-1]["key"][0] == "settlement_readings":
+            while frames and frames[-1]["key"][0] not in {"settlement_current", "settlement"}:
+                frames.pop()
+            self._vm_redo.clear()
+        if (key[0] in {"historical_statements", "settlement"}
+                and method.__name__ in {"async_step_historical_statement_edit", "async_step_historical_statement_modify", "async_step_historical_statement_delete"}):
+            # The first original skips the action menu; after saving it, do not
+            # let Back reopen the committed editor or a stale delete confirmation.
             while frames and frames[-1]["key"][0] != "settlement":
                 frames.pop()
             self._vm_redo.clear()
@@ -190,14 +233,14 @@ def _wrap(method):
         if key[0] in COMMITTED_SUCCESS:
             # Retain only the top-level parent for the meter-management return.
             # Never keep a committed write form in the navigation stack.
-            self._vm_committed_parent = next((f for f in frames if f["key"][0] == "init"), None) if key[0] in {"setup_exchange_success", "reading_correction_success"} else None
+            self._vm_committed_parent = next((f for f in frames if f["key"][0] == "init"), None) if key[0] in {"setup_exchange_success", "reading_correction_success", "meter_assignment_success"} else None
             frames.clear()
             self._vm_redo.clear()
         elif frames and frames[-1]["key"][0] in COMMITTED_SUCCESS:
             previous = frames[-1]["key"][0]
             parent = getattr(self, "_vm_committed_parent", None)
             frames.clear()
-            if ((previous == "setup_exchange_success" and key[0] == "meters") or (previous == "reading_correction_success" and key[0] in {"meter_exchange_menu", "meters"})) and parent is not None:
+            if ((previous == "setup_exchange_success" and key[0] == "meters") or (previous == "reading_correction_success" and key[0] in {"meter_exchange_menu", "meters"}) or (previous == "meter_assignment_success" and key[0] == "meters")) and parent is not None:
                 frames.append(parent)
             self._vm_committed_parent = None
             self._vm_redo.clear()
