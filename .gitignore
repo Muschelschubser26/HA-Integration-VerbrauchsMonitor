@@ -33,3 +33,6 @@ cache/
 .hypothesis/
 .tox/
 .nox/
+
+# HACS-preserved private integration runtime data
+/custom_components/verbrauchsmonitor/data/
